@@ -761,6 +761,7 @@ export function useConfigState(options?: UseConfigStateOptions) {
 		try {
 			const currentConfig = {
 				snowcfg: {
+					...getSnowConfig(),
 					baseUrl,
 					baseUrlMode,
 					apiKey,
@@ -984,6 +985,7 @@ export function useConfigState(options?: UseConfigStateOptions) {
 			try {
 				const fullConfig = {
 					snowcfg: {
+						...(loadProfile(editingProfile)?.snowcfg ?? {}),
 						baseUrl,
 						baseUrlMode,
 						apiKey,

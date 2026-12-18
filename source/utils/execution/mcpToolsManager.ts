@@ -12,6 +12,7 @@ import {
 	SSEClientTransport,
 } from '@modelcontextprotocol/client';
 import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
+import {getAgentToolPermissionError} from './agentExecutionPolicy.js';
 import {
 	getMCPConfig,
 	getMCPServerSource,
@@ -62,7 +63,7 @@ import {
 } from '../config/disabledMCPTools.js';
 import {logger} from '../core/logger.js';
 import {resourceMonitor} from '../core/resourceMonitor.js';
-import {addProxyToFetchOptions} from '../core/proxyUtils.js';
+import {createMCPHttpOptions} from './mcpHttpTransport.js';
 
 import os from 'os';
 import path from 'path';
@@ -885,7 +886,7 @@ function interpolateMCPConfigValue(
  */
 function getHttpTransportConfig(server: MCPServer): {
 	url: URL;
-	requestInit: RequestInit;
+	options: ReturnType<typeof createMCPHttpOptions>;
 } {
 	if (!server.url) {
 		throw new Error('No URL specified');
@@ -914,9 +915,7 @@ function getHttpTransportConfig(server: MCPServer): {
 
 	return {
 		url,
-		// MCP SDK 将 requestInit 传给 Node fetch。显式注入 dispatcher，
-		// 让 localhost/私有地址覆盖全局代理并直连，外部地址继续走代理。
-		requestInit: addProxyToFetchOptions(url.toString(), {headers}),
+		options: createMCPHttpOptions(url, {headers}),
 	};
 }
 
@@ -1033,16 +1032,14 @@ async function connectAndGetTools(
 
 		const transportType = getMCPServerTransportType(server);
 		if (transportType === 'http') {
-			const {url, requestInit} = getHttpTransportConfig(server);
+			const {url, options} = getHttpTransportConfig(server);
 
 			try {
 				logger.debug(
 					`[MCP] Attempting StreamableHTTP connection to ${serviceName}...`,
 				);
 
-				transport = new StreamableHTTPClientTransport(url, {
-					requestInit,
-				});
+				transport = new StreamableHTTPClientTransport(url, options);
 				await runWithTimeout(
 					client.connect(transport),
 					'StreamableHTTP connection timeout',
@@ -1075,9 +1072,7 @@ async function connectAndGetTools(
 
 				client = createMCPClient(serviceName);
 				try {
-					transport = new SSEClientTransport(url, {
-						requestInit,
-					});
+					transport = new SSEClientTransport(url, options);
 					await runWithTimeout(
 						client.connect(transport),
 						'SSE connection timeout',
@@ -1186,12 +1181,10 @@ async function getPersistentClient(
 
 	try {
 		if (transportType === 'http') {
-			const {url, requestInit} = getHttpTransportConfig(server);
+			const {url, options} = getHttpTransportConfig(server);
 
 			try {
-				transport = new StreamableHTTPClientTransport(url, {
-					requestInit,
-				});
+				transport = new StreamableHTTPClientTransport(url, options);
 				await client.connect(transport);
 			} catch (httpError) {
 				const streamableHttpErrorMessage = getMCPErrorMessage(httpError);
@@ -1210,9 +1203,7 @@ async function getPersistentClient(
 				);
 
 				client = createMCPClient(serviceName);
-				transport = new SSEClientTransport(url, {
-					requestInit,
-				});
+				transport = new SSEClientTransport(url, options);
 
 				try {
 					await client.connect(transport);
@@ -1313,6 +1304,9 @@ export async function executeMCPTool(
 	abortSignal?: AbortSignal,
 	onTokenUpdate?: (tokenCount: number) => void,
 ): Promise<any> {
+	const permissionError = getAgentToolPermissionError(toolName);
+	if (permissionError) throw new Error(permissionError);
+
 	// Normalize args: parse stringified JSON parameters for known parameters
 	// Some AI models (e.g., Anthropic) may serialize array/object parameters as JSON strings
 	// Only parse parameters that are EXPECTED to be arrays/objects (whitelist approach)

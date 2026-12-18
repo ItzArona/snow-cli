@@ -1,3 +1,4 @@
+import {repairInterruptedToolHistory} from '../core/compactRecovery.js';
 import fs from 'fs/promises';
 import path from 'path';
 import os from 'os';
@@ -8,6 +9,12 @@ import {getTodoService} from '../execution/mcpToolsManager.js';
 import {logger} from '../core/logger.js';
 import {summaryAgent} from '../../agents/summaryAgent.js';
 import {
+	buildCompactMessages,
+	getCompactHistoryFromSessionChain,
+	legacyCompactBody,
+	type CompactHistory,
+} from '../core/compactHistory.js';
+import {
 	resolveProjectIdentity,
 	formatDateCompact,
 	isDateFolder,
@@ -16,19 +23,9 @@ import {
 // Session 中直接使用 API 的消息格式,额外添加 timestamp 用于会话管理
 export interface ChatMessage extends APIChatMessage {
 	timestamp: number;
-	// 存储用户的原始消息(在提示词优化之前),仅用于显示,不影响API请求
-	originalContent?: string;
 }
 
-export function buildInitialUserPromptBlock(initialUserPrompt: string): string {
-	return [
-		'[INITIAL USER REQUEST - VERBATIM, MUST NOT BE PARAPHRASED]',
-		'',
-		initialUserPrompt,
-		'',
-		"The exact text above is the user's initial request and remains authoritative throughout this conversation. Do NOT rephrase it. If later summaries conflict with it, the verbatim request wins.",
-	].join('\n');
-}
+export {buildInitialUserPromptBlock} from '../core/compactHistory.js';
 
 export function buildSessionStartHookContext(
 	messages: ChatMessage[],
@@ -59,16 +56,27 @@ export interface Session {
 	originalMessageIndex?: number; // 压缩点在原会话中的消息索引
 	// 用户启动提示词原文。压缩会话继承该字段，防止摘要反复压缩后遗漏初始需求。
 	initialUserPrompt?: string;
+	// Only submissions from the compressed prefix, not the preserved tool rounds.
+	recentUserMessages?: string[];
 	// 图片压缩的本地文本归档：后续压缩从此文本重新渲染，不嵌套历史图片。
 	imageContextArchive?: string;
 	branchedFrom?: string; // 如果是 fork 产生的会话，记录来源会话ID
 	branchName?: string; // 用户指定的分支名称
+	modelTurnCount?: number; // Completed Lead model requests since this checkpoint.
 	contextUsage?: UsageInfo; // 最近一次 API 响应的上下文 token 使用信息（可选，向下兼容）
 	// /goal 相关：标记本会话当前是否绑定了一个未完结的 Ralph Loop 目标。
 	// - true：goal- MCP 工具应该注册供模型调用
 	// - false / undefined：普通会话，goal- 工具不会注册
 	// 由 goalManager 在 createGoal / resumeGoal / clearGoal / modelUpdateGoal 中同步维护
 	hasGoal?: boolean;
+}
+
+export function getInitialUserPromptFromSessionChain(
+	sessionChain: Session[],
+): string | null {
+	return (
+		getCompactHistoryFromSessionChain(sessionChain).initialUserPrompt ?? null
+	);
 }
 
 export interface SessionListItem {
@@ -279,74 +287,17 @@ class SessionManager {
 		this.invalidateCache();
 	}
 
-	/**
-	 * 清理未完成的 tool_calls
-	 * 如果最后一条 assistant 消息有 tool_calls，但后续没有对应的 tool results，则删除该消息
-	 * 这种情况通常发生在用户强制退出（Ctrl+C）时
-	 */
+	/** Repair interrupted tool rounds without deleting later user messages. */
 	private cleanIncompleteToolCalls(session: Session): void {
-		if (!session.messages || session.messages.length === 0) {
-			return;
-		}
-
-		// 从后往前查找最后一条 assistant 消息及其 tool_calls
-		let lastAssistantWithToolCallsIndex = -1;
-		let toolCallIds: string[] = [];
-
-		for (let i = session.messages.length - 1; i >= 0; i--) {
-			const msg = session.messages[i];
-			if (
-				msg &&
-				msg.role === 'assistant' &&
-				msg.tool_calls &&
-				msg.tool_calls.length > 0
-			) {
-				lastAssistantWithToolCallsIndex = i;
-				toolCallIds = msg.tool_calls.map(tc => tc.id);
-				break;
-			}
-		}
-
-		// 如果没有找到带 tool_calls 的 assistant 消息，不需要清理
-		if (lastAssistantWithToolCallsIndex === -1) {
-			return;
-		}
-
-		// 检查这些 tool_calls 是否都有对应的 tool results
-		const toolResultIds = new Set<string>();
-		for (
-			let i = lastAssistantWithToolCallsIndex + 1;
-			i < session.messages.length;
-			i++
-		) {
-			const msg = session.messages[i];
-			if (msg && msg.role === 'tool' && msg.tool_call_id) {
-				toolResultIds.add(msg.tool_call_id);
-			}
-		}
-
-		// 检查是否所有 tool_calls 都有对应的 results
-		const hasIncompleteToolCalls = toolCallIds.some(
-			id => !toolResultIds.has(id),
-		);
-
-		if (hasIncompleteToolCalls) {
-			// 存在未完成的 tool_calls，需要删除该 assistant 消息及其之后的所有消息
-			logger.warn('Detected incomplete tool_calls, cleaning up session', {
-				sessionId: session.id,
-				removingFromIndex: lastAssistantWithToolCallsIndex,
-				totalMessages: session.messages.length,
-				toolCallIds,
-				toolResultIds: Array.from(toolResultIds),
-			});
-
-			// 截断消息列表，移除未完成的 tool_calls 及后续消息
-			session.messages = session.messages.slice(
-				0,
-				lastAssistantWithToolCallsIndex,
+		if (!session.messages?.length) return;
+		const repaired = repairInterruptedToolHistory(session.messages);
+		if (JSON.stringify(repaired) !== JSON.stringify(session.messages)) {
+			logger.warn(
+				'Detected incomplete tool_calls, repairing history without truncating later inputs',
+				{sessionId: session.id},
 			);
-			session.messageCount = session.messages.length;
-			session.updatedAt = Date.now();
+			session.messages = repaired as ChatMessage[];
+			session.messageCount = repaired.length;
 		}
 	}
 
@@ -473,6 +424,26 @@ class SessionManager {
 		// 清理未完成的 tool_calls（防止强制退出时留下无效会话）
 		this.cleanIncompleteToolCalls(session);
 
+		// On resume, neutralize the old first-request-wins wrapper before the
+		// first API call. Do not rewrite parent files or count the saved tail twice.
+		const legacyBody = legacyCompactBody(session);
+		if (legacyBody !== undefined) {
+			const history = await this.getCompactHistory(session, 1);
+			const first = session.messages[0]!;
+			const [handover] = buildCompactMessages(
+				history,
+				legacyBody,
+				session.messages.slice(1),
+				undefined,
+				first.imageContextCompressed,
+			);
+			Object.assign(session, history);
+			Object.assign(first, {
+				content: handover!.content,
+				userMessageSource: 'compact',
+			});
+		}
+
 		// Execute onSessionStart with the identity of the session being resumed.
 		const hookResult = await this.executeSessionStartHook(
 			session.messages,
@@ -500,6 +471,13 @@ class SessionManager {
 	}
 
 	async getInitialUserPrompt(session: Session): Promise<string | null> {
+		return (await this.getCompactHistory(session)).initialUserPrompt ?? null;
+	}
+
+	async getCompactHistory(
+		session: Session,
+		endIndex?: number,
+	): Promise<CompactHistory> {
 		const sessionChain: Session[] = [];
 		const seenSessionIds = new Set<string>();
 		let currentSession: Session | null = session;
@@ -508,7 +486,7 @@ class SessionManager {
 			sessionChain.push(currentSession);
 			seenSessionIds.add(currentSession.id);
 
-			if (!currentSession.compressedFrom) {
+			if (currentSession.recentUserMessages || !currentSession.compressedFrom) {
 				break;
 			}
 
@@ -517,22 +495,7 @@ class SessionManager {
 			);
 		}
 
-		for (const historicalSession of sessionChain.reverse()) {
-			const storedPrompt = historicalSession.initialUserPrompt?.trim();
-			if (storedPrompt) {
-				return storedPrompt;
-			}
-
-			const firstUserMessage = historicalSession.messages.find(
-				message => message.role === 'user' && Boolean(message.content?.trim()),
-			);
-			const prompt = firstUserMessage?.content?.trim();
-			if (prompt) {
-				return prompt;
-			}
-		}
-
-		return null;
+		return getCompactHistoryFromSessionChain(sessionChain, endIndex);
 	}
 	/**
 	 * 获取可用于当前项目读取的项目目录。
@@ -876,6 +839,21 @@ class SessionManager {
 		const existingMessage = this.currentSession.messages.find(m => {
 			if (m.role !== message.role) return false;
 			if (m.content !== message.content) return false;
+			// Repeated identical text is still a new submission. Only suppress
+			// retries of the same saved event, not a separate input in this window.
+			if (message.role === 'user') {
+				return (
+					m === message ||
+					(m.timestamp !== undefined &&
+						m.timestamp === message.timestamp &&
+						m.originalContent === message.originalContent &&
+						m.userMessageSource === message.userMessageSource &&
+						!m.images?.length &&
+						!message.images?.length &&
+						JSON.stringify(m.originalUserMessages) ===
+							JSON.stringify(message.originalUserMessages))
+				);
+			}
 			if (Math.abs(m.timestamp - message.timestamp) >= 5000) return false;
 
 			if (m.tool_calls && message.tool_calls) {
@@ -922,23 +900,26 @@ class SessionManager {
 		// 通知监听器有新消息
 		this.notifyMessageListeners(message);
 
-		// Generate simple title and summary from first user message
-		if (this.currentSession.messageCount === 1 && message.role === 'user') {
-			const initialUserPrompt = message.content.trim();
+		// A compressed session's metadata describes only its compressed prefix.
+		// The first typed turn can follow an automatic or image-only message.
+		if (
+			message.role === 'user' &&
+			!this.currentSession.compressedFrom &&
+			!this.currentSession.initialUserPrompt
+		) {
+			const {initialUserPrompt} = getCompactHistoryFromSessionChain([
+				this.currentSession,
+			]);
 			if (initialUserPrompt) {
 				this.currentSession.initialUserPrompt = initialUserPrompt;
+				const preview = (limit: number) =>
+					this.cleanTitle(
+						initialUserPrompt.slice(0, limit) +
+							(initialUserPrompt.length > limit ? '...' : ''),
+					);
+				this.currentSession.title = preview(50);
+				this.currentSession.summary = preview(100);
 			}
-
-			// Use first 50 chars as title, first 100 chars as summary
-			const title =
-				message.content.slice(0, 50) +
-				(message.content.length > 50 ? '...' : '');
-			const summary =
-				message.content.slice(0, 100) +
-				(message.content.length > 100 ? '...' : '');
-
-			this.currentSession.title = this.cleanTitle(title);
-			this.currentSession.summary = this.cleanTitle(summary);
 		}
 
 		// 通知消息列表已变化，也同步标题/摘要等会话元数据
@@ -1057,6 +1038,18 @@ class SessionManager {
 	 * the onSessionStart hook, and does not touch the session list cache. Returns
 	 * null if the session file cannot be found.
 	 */
+	async getSessionSnapshot(sessionId: string): Promise<Session | null> {
+		return this.loadSessionFromDisk(sessionId);
+	}
+
+	getSessionArchivePath(session: Session): string {
+		return this.getSessionPath(
+			session.id,
+			new Date(session.createdAt),
+			session.projectId,
+		);
+	}
+
 	async getSessionForExport(sessionId: string): Promise<Session | null> {
 		const session = await this.loadSessionFromDisk(sessionId);
 		if (!session) return null;
@@ -1469,6 +1462,12 @@ class SessionManager {
 			0,
 			messageCount,
 		);
+		if (this.currentSession.messages.length === 0) {
+			this.currentSession.initialUserPrompt = undefined;
+			if (this.currentSession.compressedFrom)
+				this.currentSession.recentUserMessages = [];
+			this.currentSession.imageContextArchive = undefined;
+		}
 		this.currentSession.messageCount = this.currentSession.messages.length;
 		this.currentSession.updatedAt = Date.now();
 

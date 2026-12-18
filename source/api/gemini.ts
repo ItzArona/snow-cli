@@ -9,6 +9,8 @@ import {getSystemPromptForMode} from '../prompt/systemPrompt.js';
 import {
 	withRetryGenerator,
 	parseJsonWithFix,
+	assertNonEmptyResponse,
+	Fake200EmptyResponseError,
 } from '../utils/core/retryUtils.js';
 import {
 	createIdleTimeoutGuard,
@@ -639,7 +641,7 @@ export async function* createStreamingGeminiCompletion(
 				}
 
 				if (!response.body) {
-					throw new Error('No response body from Gemini API');
+					throw new Fake200EmptyResponseError('Gemini API');
 				}
 
 				let contentBuffer = '';
@@ -842,6 +844,13 @@ export async function* createStreamingGeminiCompletion(
 				} finally {
 					guard.dispose();
 				}
+
+				if (abortSignal?.aborted) return;
+				assertNonEmptyResponse(
+					'Gemini API',
+					contentBuffer,
+					toolCallsBuffer.length,
+				);
 
 				// Yield tool calls if any
 				if (hasToolCalls && toolCallsBuffer.length > 0) {

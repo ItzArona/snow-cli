@@ -3,6 +3,8 @@ import {existsSync} from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import {formatUserTurn} from './compressionGuidance.js';
+import type {ChatMessage} from '../../api/types.js';
 
 /**
  * Snapcompact 风格的图片上下文压缩。
@@ -11,17 +13,19 @@ import path from 'node:path';
  * 请求体只保留有序文件路径；后续压缩始终从归档文本重新渲染，不嵌套历史图片。
  */
 
-interface CompressibleMessage {
-	role: string;
-	content?: string;
-	tool_calls?: any[];
-	tool_call_id?: string;
-	images?: any[];
-	reasoning?: string;
-	thinking?: string;
-	subAgentInternal?: boolean;
-	imageContextCompressed?: boolean;
-}
+type CompressibleMessage = Pick<ChatMessage, 'role'> &
+	Partial<
+		Pick<
+			ChatMessage,
+			| 'content'
+			| 'tool_calls'
+			| 'originalContent'
+			| 'originalUserMessages'
+			| 'userMessageSource'
+			| 'subAgentInternal'
+			| 'imageContextCompressed'
+		>
+	>;
 
 /** 图片压缩结果 */
 export interface ImageCompressionResult {
@@ -103,7 +107,8 @@ function buildArchiveFragment(messages: CompressibleMessage[]): string {
 		const content = compactWhitespace(message.content || '').trim();
 		switch (message.role) {
 			case 'user': {
-				if (content) lines.push(`U: ${content}`);
+				const userContent = formatUserTurn(message);
+				if (userContent) lines.push(userContent);
 				break;
 			}
 

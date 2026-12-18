@@ -1,9 +1,32 @@
-import {getSubAgent} from '../config/subAgentConfig.js';
+import {
+	getSubAgent,
+	getSubAgents,
+	type SubAgent,
+} from '../config/subAgentConfig.js';
 import type {MCPTool} from './mcpToolsManager.js';
+import {
+	canAgentDelegate,
+	isAgentDelegationTool,
+} from './agentExecutionPolicy.js';
 
 export interface ResolveAgentResult {
 	agent: any;
 	error?: string;
+}
+export function resolveTeammateRole(
+	role: string | undefined,
+	cwd = process.cwd(),
+): SubAgent | undefined {
+	if (!role?.trim()) return undefined;
+	const key = role
+		.trim()
+		.toLowerCase()
+		.replace(/[\s_-]+/g, '');
+	return getSubAgents(cwd).find(agent =>
+		[agent.id, agent.id.replace(/^agent_/, ''), agent.name].some(
+			name => name.toLowerCase().replace(/[\s_-]+/g, '') === key,
+		),
+	);
 }
 
 export async function resolveAgent(
@@ -97,16 +120,26 @@ export function warnUnknownAgentTools(
 	return unknown;
 }
 
-export function filterAllowedTools(agent: any, allTools: MCPTool[]): MCPTool[] {
+export function filterAllowedTools(
+	agent: any,
+	allTools: MCPTool[],
+	spawnDepth = 0,
+): MCPTool[] {
 	if (Array.isArray(agent?.tools) && agent.tools.length > 0) {
 		warnUnknownAgentTools(agent, allTools);
 	}
 
 	return allTools.filter((tool: MCPTool) => {
 		const toolName = tool.function.name;
-
-		return agent.tools.some((allowedTool: string) => {
-			return toolMatchesAllowlist(toolName, allowedTool);
-		});
+		if (toolName.startsWith('team-') || toolName.startsWith('session-command-'))
+			return false;
+		if (isAgentDelegationTool(toolName) && !canAgentDelegate(agent, spawnDepth))
+			return false;
+		return (
+			!Array.isArray(agent.tools) ||
+			agent.tools.some((allowedTool: string) =>
+				toolMatchesAllowlist(toolName, allowedTool),
+			)
+		);
 	});
 }

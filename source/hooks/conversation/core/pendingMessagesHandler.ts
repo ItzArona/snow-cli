@@ -2,6 +2,7 @@ import type {Message} from '../../../ui/components/chat/MessageList.js';
 import {visionAgent} from '../../../agents/visionAgent.js';
 import {sessionManager} from '../../../utils/session/sessionManager.js';
 import {getPostAppendSnapshotMessageIndex} from './snapshotMessageIndex.js';
+import {userInputMetadata} from '../../../utils/core/compactHistory.js';
 import {
 	handleAutoCompression,
 	type AutoCompressOptions,
@@ -212,6 +213,7 @@ export async function handlePendingMessages(
 		await saveMessage({
 			role: 'user',
 			content: processedPendingContent.content,
+			...userInputMetadata(pendingMessages.map(message => message.text)),
 			images: processedPendingContent.images,
 		});
 

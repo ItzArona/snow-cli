@@ -1640,164 +1640,109 @@ async function handleCompact(
 	args?: string,
 ): Promise<SessionCommandResult> {
 	try {
-		const {buildInitialUserPromptBlock, sessionManager} = await import(
-			'../session/sessionManager.js'
+		const {sessionManager} = await import('../session/sessionManager.js');
+		const {handleCompactCommand} = await import('../commands/compact.js');
+		const {isLeadConversationRunning} = await import(
+			'../core/conversationRuntime.js'
 		);
-		const {compressContext} = await import('../core/contextCompressor.js');
-
 		const tokens = parseTokens(args);
-		const explicitSessionId = tokens[0]?.trim() || undefined;
-
-		let session = explicitSessionId
-			? await sessionManager.loadSession(explicitSessionId)
+		const first = tokens[0];
+		const reserved = ['normal', 'force', 'emergency', 'status', 'auto'];
+		const explicitSessionId =
+			first && !reserved.includes(first) ? tokens.shift() : undefined;
+		const parsed = await handleCompactCommand(tokens.join(' '));
+		if (!parsed.success)
+			return failResult(
+				meta.id,
+				'INVALID_ARGS',
+				parsed.message || 'Invalid compact arguments',
+				meta.risk,
+			);
+		if (parsed.action !== 'compact')
+			return okResult(
+				meta.id,
+				{message: parsed.message},
+				parsed.message || '',
+				meta.risk,
+			);
+		if (isLeadConversationRunning())
+			return failResult(
+				meta.id,
+				'EXECUTION_FAILED',
+				'Stop the active model/tool loop before compacting. Compaction inside a tool call is unsafe.',
+				meta.risk,
+			);
+		const session = explicitSessionId
+			? await sessionManager.getSessionSnapshot(explicitSessionId)
 			: sessionManager.getCurrentSession();
-
-		// If only in-memory current session exists without id match path above
-		if (!session && !explicitSessionId) {
-			session = sessionManager.getCurrentSession();
-		}
-
-		if (!session) {
+		if (!session)
 			return failResult(
 				meta.id,
 				explicitSessionId ? 'NOT_FOUND' : 'SESSION_REQUIRED',
 				explicitSessionId
-					? `Session "${explicitSessionId}" not found.`
+					? 'Session not found.'
 					: 'No active session. Provide a session id or run inside a session context.',
 				meta.risk,
 			);
-		}
-
-		const messages = session.messages ?? [];
-		if (messages.length === 0) {
-			return failResult(
-				meta.id,
-				'INVALID_ARGS',
-				'No messages to compress.',
-				meta.risk,
+		const {executeContextCompression} = await import(
+			'../core/contextCompressionService.js'
+		);
+		const {compressionCoordinator} = await import(
+			'../core/compressionCoordinator.js'
+		);
+		let lastStatus: any;
+		await compressionCoordinator.acquireLock('main');
+		try {
+			const result = await executeContextCompression(
+				session.id,
+				status => {
+					lastStatus = status;
+				},
+				{mode: parsed.compactMode},
 			);
-		}
-
-		const result = await compressContext(messages as any);
-		if (!result) {
+			if (result && (result as any).hookFailed)
+				return failResult(
+					meta.id,
+					'EXECUTION_FAILED',
+					'Blocked by beforeCompress hook',
+					meta.risk,
+				);
+			if (!result) {
+				if (lastStatus?.step === 'failed')
+					return failResult(
+						meta.id,
+						'EXECUTION_FAILED',
+						lastStatus.message,
+						meta.risk,
+					);
+				return okResult(
+					meta.id,
+					{skipped: true, sessionId: session.id, message: lastStatus?.message},
+					lastStatus?.message || 'Compression skipped',
+					meta.risk,
+				);
+			}
+			const next = sessionManager.getCurrentSession()!;
 			return okResult(
 				meta.id,
 				{
-					skipped: true,
-					sessionId: session.id,
-					messageCount: messages.length,
-					message: 'Compression skipped (no history to compress)',
+					applied: true,
+					sourceSessionId: session.id,
+					sessionId: next.id,
+					messageCountBefore: session.messages.length,
+					messageCountAfter: next.messages.length,
+					usage: result.usage,
 				},
-				'Compression skipped (no history to compress)',
+				'Compact applied. New session ' +
+					next.id +
+					' (from ' +
+					session.id +
+					').',
 				meta.risk,
 			);
+		} finally {
+			compressionCoordinator.releaseLock('main');
 		}
-
-		if (result.hookFailed) {
-			return failResult(
-				meta.id,
-				'EXECUTION_FAILED',
-				'Blocked by beforeCompress hook',
-				meta.risk,
-				{
-					hookFailed: true,
-					hookErrorDetails: result.hookErrorDetails,
-					sessionId: session.id,
-				},
-			);
-		}
-
-		// Apply compression by creating a new session (mirrors TUI /compact path).
-		const preservedMessages = result.preservedMessages ?? [];
-		const initialUserPrompt = await sessionManager.getInitialUserPrompt(
-			session,
-		);
-		const initialUserPromptHeader = initialUserPrompt
-			? `${buildInitialUserPromptBlock(initialUserPrompt)}\n\n`
-			: '';
-		let finalContent = `${initialUserPromptHeader}[Context Summary from Previous Conversation]\n\n${result.summary}`;
-		if (preservedMessages.length > 0) {
-			finalContent +=
-				'\n\n---\n\n[Last Interaction - Preserved Below for Continuity]';
-		}
-
-		const newSessionMessages: Array<any> = [
-			{
-				role: 'user',
-				content: finalContent,
-				timestamp: Date.now(),
-			},
-		];
-		if (preservedMessages.length > 0) {
-			newSessionMessages.push(
-				...preservedMessages.map((msg: any) => ({
-					...msg,
-					timestamp: Date.now(),
-				})),
-			);
-		}
-
-		const compressedSession = await sessionManager.createNewSession(
-			false,
-			true,
-		);
-		compressedSession.messages = newSessionMessages as any;
-		compressedSession.messageCount = newSessionMessages.length;
-		compressedSession.updatedAt = Date.now();
-		compressedSession.title = session.title;
-		compressedSession.summary = session.summary;
-		compressedSession.compressedFrom = session.id;
-		compressedSession.compressedAt = Date.now();
-		compressedSession.initialUserPrompt = initialUserPrompt ?? undefined;
-		compressedSession.originalMessageIndex = result.preservedMessageStartIndex;
-		if (session.hasGoal) {
-			compressedSession.hasGoal = true;
-		}
-		await sessionManager.saveSession(compressedSession);
-
-		// Best-effort TODO inheritance (same as TUI).
-		try {
-			const {getTodoService} = await import('./mcpToolsManager.js');
-			await getTodoService().copyTodoList(session.id, compressedSession.id);
-		} catch {
-			// Non-fatal for headless compact.
-		}
-
-		// Best-effort goal migration when hasGoal is set.
-		if (session.hasGoal) {
-			try {
-				const {goalManager} = await import('../task/goalManager.js');
-				await goalManager.migrateGoalToSession(
-					session.id,
-					compressedSession.id,
-				);
-			} catch {
-				// Non-fatal for headless compact.
-			}
-		}
-
-		const reloaded = await sessionManager.loadSession(compressedSession.id);
-		if (reloaded) {
-			sessionManager.setCurrentSession(reloaded);
-		} else {
-			sessionManager.setCurrentSession(compressedSession);
-		}
-
-		return okResult(
-			meta.id,
-			{
-				applied: true,
-				sourceSessionId: session.id,
-				sessionId: compressedSession.id,
-				messageCountBefore: messages.length,
-				messageCountAfter: newSessionMessages.length,
-				summaryLength: result.summary?.length ?? 0,
-				preservedMessageCount: preservedMessages.length,
-				usage: result.usage,
-			},
-			`Compact applied. New session ${compressedSession.id} (from ${session.id}).`,
-			meta.risk,
-		);
 	} catch (error) {
 		return failResult(
 			meta.id,

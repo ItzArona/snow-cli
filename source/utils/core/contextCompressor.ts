@@ -5,6 +5,11 @@ import {createStreamingChatCompletion} from '../../api/chat.js';
 import {createStreamingResponse} from '../../api/responses.js';
 import {createStreamingGeminiCompletion} from '../../api/gemini.js';
 import {createStreamingAnthropicCompletion} from '../../api/anthropic.js';
+import {cleanToolCallPairs, hasPendingToolCallRound} from './toolCallPairs.js';
+import {
+	COMPRESSION_INTENT_GUIDANCE,
+	formatUserTurn,
+} from './compressionGuidance.js';
 
 /**
  * Clean thinking content by removing XML-like tags
@@ -32,68 +37,28 @@ export interface CompressionResult {
 		error?: string;
 	}; // Hook error details for UI rendering
 }
-
 export interface CompressionOptions {
 	onStreamStart?: (content: string) => void;
+	goalHint?: string;
+	force?: boolean;
+	beforeHookHandled?: boolean;
 }
 
-/**
- * Compression request prompt - asks AI to create a detailed handover document
- * that preserves critical information with rigorous technical accuracy
- */
-const COMPRESSION_PROMPT = `**TASK: Create a comprehensive handover document from the conversation history above.**
+export const COMPRESSION_PROMPT = `**TASK: Create an accurate, concise context checkpoint so the active assistant can immediately continue the user's unfinished task.**
 
-You are creating a technical handover document. Extract and preserve all critical information with rigorous detail and accuracy. This is NOT a task continuation prompt - this is archival documentation.
+This is an internal context-compaction operation, NOT a user-facing handoff or final answer. You are compressing the conversation for the same task-owning assistant to resume immediately after compaction. Never phrase the summary as an answer to the user.
 
-**OUTPUT FORMAT - Structured Handover Document:**
+Preserve only useful, verified context:
+- The latest explicit user request, exact scope and applicable constraints; distinguish it from earlier or superseded requests.
+- Verified completed work and its evidence; do not repeat it.
+- Work in progress, current findings, blockers, and the next concrete action required to continue the current request.
+- Relevant exact file paths, endpoint and configuration values, errors and test outcomes needed to act accurately.
 
-## Project/Task Overview
-- Project or task being worked on
-- Objectives and expected outcomes
-- Current completion status
+Do not generate a handoff document, generic report, extensive project overview, or markdown headings that do not help continue the task. Do not invent information or next steps.
 
-## Technical Environment
-- Technologies, frameworks, libraries, and tools in use
-- **EXACT** file paths (full paths, not relative)
-- **EXACT** function names, class names, variable names
-- Architecture patterns and design decisions
-- Configuration details and environment specifics
+${COMPRESSION_INTENT_GUIDANCE}
 
-## Implementation Details
-- Technical decisions made and rationale
-- Chosen approaches and implementation methods
-- Solutions applied to specific problems
-- Code patterns and best practices used
-- **EXACT** code snippets where relevant (preserve syntax)
-
-## Work Completed
-- Features implemented (with file references)
-- Bugs fixed (with root cause analysis)
-- Code modifications made (with before/after context)
-- Test results and validation outcomes
-
-## Work In Progress
-- Incomplete tasks (with specific blocking reasons)
-- Known issues and their diagnostic details
-- Planned next steps (concrete, actionable)
-- Open questions requiring decisions
-
-## Critical Reference Data
-- Important IDs, keys, values (sanitize credentials)
-- Error messages and stack traces (exact wording)
-- User requirements and constraints (explicit details)
-- Edge cases and special handling requirements
-
-**QUALITY REQUIREMENTS:**
-1. Preserve EXACT technical terms - never paraphrase code/file names
-2. Include FULL context - paths, versions, configurations
-3. Maintain PRECISION - specific line numbers, exact error messages
-4. NO assumptions - only document what was explicitly discussed
-5. NO vague summaries - provide actionable, specific details
-6. Use markdown code blocks for code snippets with language tags
-7. Structure information hierarchically for easy scanning
-
-**EXECUTE NOW - Output the handover document immediately.**`;
+Output ONLY the concise context checkpoint. Do not claim or imply that the user's task is complete, paused, awaiting permission, or forbidden to continue unless an explicit, applicable instruction says so.`;
 
 /**
  * 找到需要保留的消息（最近的工具调用链）
@@ -102,9 +67,7 @@ You are creating a technical handover document. Extract and preserve all critica
  * - 如果最后有未完成的工具调用（assistant with tool_calls 或 tool），保留这个链
  * - 如果最后是普通 assistant 或 user，不需要保留（压缩全部）
  *
- * 注意：不保留 user 消息，因为：
- * 1. 压缩摘要已包含历史上下文
- * 2. 下一轮对话会有新的 user 消息
+ * 用户原文由 compactHistory 独立保存，不依靠模型摘要复述。
  *
  * @returns 保留消息的起始索引，如果全部压缩则返回 messages.length
  */
@@ -148,168 +111,9 @@ function findPreserveStartIndex(messages: ChatMessage[]): number {
 	return messages.length;
 }
 
-/**
- * Clean orphaned tool_calls from conversation messages
- *
- * Removes problematic messages that violate Anthropic API requirements:
- * 1. Assistant messages with tool_calls that have no corresponding tool results
- * 2. Assistant messages with tool_calls where tool_results don't IMMEDIATELY follow
- * 3. Tool result messages that have no corresponding tool_calls
- * 4. Tool result messages that don't immediately follow their corresponding tool_calls
- *
- * Anthropic API requires: Each tool_use block must have corresponding tool_result
- * blocks in the NEXT message (immediately after).
- *
- * This prevents API errors when compression happens while tools are executing
- * or when message order is disrupted.
- *
- * @param messages - Array of conversation messages (will be modified in-place)
- */
+/** Clean completed tool rounds while respecting providers that require adjacent results. */
 export function cleanOrphanedToolCalls(messages: ChatMessage[]): void {
-	// Find indices to remove (iterate backwards for safe removal)
-	const indicesToRemove: number[] = [];
-
-	for (let i = 0; i < messages.length; i++) {
-		const msg = messages[i];
-		if (!msg) continue; // Skip undefined messages
-
-		// Check assistant messages with tool_calls
-		if (
-			msg.role === 'assistant' &&
-			msg.tool_calls &&
-			msg.tool_calls.length > 0
-		) {
-			const nextMsg = messages[i + 1];
-
-			// Verify next message is a tool message
-			if (!nextMsg || nextMsg.role !== 'tool') {
-				// Next message is not a tool message - remove assistant message
-				// console.warn(
-				// 	'[contextCompressor:cleanOrphanedToolCalls] Removing assistant message - next message is not tool result',
-				// 	{
-				// 		messageIndex: i,
-				// 		toolCallIds: msg.tool_calls.map(tc => tc.id),
-				// 		nextMessageRole: nextMsg?.role || 'none',
-				// 	},
-				// );
-				indicesToRemove.push(i);
-				continue;
-			}
-
-			// Collect all tool_call_ids from this assistant message
-			const expectedToolCallIds = new Set(msg.tool_calls.map(tc => tc.id));
-
-			// Check all immediately following tool messages
-			const foundToolCallIds = new Set<string>();
-			for (let j = i + 1; j < messages.length; j++) {
-				const followingMsg = messages[j];
-				if (!followingMsg) continue;
-
-				if (followingMsg.role === 'tool') {
-					if (followingMsg.tool_call_id) {
-						foundToolCallIds.add(followingMsg.tool_call_id);
-					}
-				} else {
-					// Hit non-tool message, stop checking
-					break;
-				}
-			}
-
-			// Verify all tool_calls have corresponding results immediately after
-			const missingIds = Array.from(expectedToolCallIds).filter(
-				id => !foundToolCallIds.has(id),
-			);
-
-			if (missingIds.length > 0) {
-				// Missing some tool results immediately after - remove assistant message
-				// console.warn(
-				// 	'[contextCompressor:cleanOrphanedToolCalls] Removing assistant message - missing immediate tool results',
-				// 	{
-				// 		messageIndex: i,
-				// 		toolCallIds: msg.tool_calls.map(tc => tc.id),
-				// 		missingIds,
-				// 	},
-				// );
-				indicesToRemove.push(i);
-			}
-		}
-
-		// Check tool messages
-		if (msg.role === 'tool' && msg.tool_call_id) {
-			// Find the nearest preceding assistant message with tool_calls
-			let foundCorrespondingAssistant = false;
-
-			// Search backwards for assistant with this tool_call_id
-			for (let j = i - 1; j >= 0; j--) {
-				const prevMsg = messages[j];
-				if (!prevMsg) continue;
-
-				if (prevMsg.role === 'assistant' && prevMsg.tool_calls) {
-					// Check if this assistant has our tool_call_id
-					const hasToolCall = prevMsg.tool_calls.some(
-						tc => tc.id === msg.tool_call_id,
-					);
-
-					if (hasToolCall) {
-						foundCorrespondingAssistant = true;
-
-						// Verify this tool message immediately follows the assistant
-						// (or follows other tool messages from the same assistant)
-						let isImmediatelyAfter = true;
-						for (let k = j + 1; k < i; k++) {
-							const betweenMsg = messages[k];
-							if (betweenMsg && betweenMsg.role !== 'tool') {
-								// Found non-tool message between assistant and this tool
-								isImmediatelyAfter = false;
-								break;
-							}
-						}
-
-						if (!isImmediatelyAfter) {
-							// Tool result doesn't immediately follow - remove it
-							// console.warn(
-							// 	'[contextCompressor:cleanOrphanedToolCalls] Removing tool result - not immediately after assistant',
-							// 	{
-							// 		messageIndex: i,
-							// 		toolCallId: msg.tool_call_id,
-							// 		assistantIndex: j,
-							// 	},
-							// );
-							indicesToRemove.push(i);
-						}
-						break;
-					}
-				} else if (prevMsg.role !== 'tool') {
-					// Hit non-assistant, non-tool message - stop searching
-					break;
-				}
-			}
-
-			if (!foundCorrespondingAssistant) {
-				// No corresponding assistant found - remove orphaned tool result
-				// console.warn(
-				// 	'[contextCompressor:cleanOrphanedToolCalls] Removing orphaned tool result - no corresponding assistant',
-				// 	{
-				// 		messageIndex: i,
-				// 		toolCallId: msg.tool_call_id,
-				// 	},
-				// );
-				indicesToRemove.push(i);
-			}
-		}
-	}
-
-	// Remove messages in reverse order (from end to start) to preserve indices
-	indicesToRemove.sort((a, b) => b - a);
-	for (const idx of indicesToRemove) {
-		messages.splice(idx, 1);
-	}
-
-	if (indicesToRemove.length > 0) {
-		// console.log(
-		// 	`[contextCompressor:cleanOrphanedToolCalls] Removed ${indicesToRemove.length} orphaned messages from compression input`,
-		// );
-	}
+	cleanToolCallPairs(messages, {requireAdjacentResults: true});
 }
 
 /**
@@ -317,24 +121,21 @@ export function cleanOrphanedToolCalls(messages: ChatMessage[]): void {
  * Excludes tool results entirely, keeps tool call events for context
  */
 function formatMessageForTranscript(msg: ChatMessage): string | null {
-	// Skip tool messages entirely - they waste context and will be discarded anyway
-	if (msg.role === 'tool') {
+	if (msg.role === 'tool' || msg.role === 'system' || msg.subAgentInternal)
 		return null;
-	}
+	if (msg.role === 'user') return formatUserTurn(msg);
 
 	const parts: string[] = [];
-	const roleLabel = msg.role === 'user' ? '[User]' : '[Assistant]';
+	const roleLabel = '[Assistant]';
 
 	// For assistant messages with tool_calls, record the tool call events
 	if (msg.role === 'assistant' && msg.tool_calls && msg.tool_calls.length > 0) {
-		// Include assistant's text content if any
 		if (msg.content) {
 			parts.push(`${roleLabel}\n${msg.content}`);
 		} else {
 			parts.push(roleLabel);
 		}
 
-		// Record tool calls (function name and arguments, not results)
 		for (const tc of msg.tool_calls) {
 			const funcName = tc.function?.name || 'unknown';
 			const args = tc.function?.arguments || '{}';
@@ -343,10 +144,7 @@ function formatMessageForTranscript(msg: ChatMessage): string | null {
 		return parts.join('\n');
 	}
 
-	// For regular user/assistant messages, include content
-	if (msg.content) {
-		parts.push(`${roleLabel}\n${msg.content}`);
-	}
+	if (msg.content) parts.push(`${roleLabel}\n${msg.content}`);
 
 	// Include thinking/reasoning if present (important context)
 	if (msg.thinking) {
@@ -650,42 +448,48 @@ export async function compressContext(
 	messages: ChatMessage[],
 	options?: CompressionOptions,
 ): Promise<CompressionResult | null> {
-	// Execute beforeCompress hook
-	try {
-		const {unifiedHooksExecutor} = await import(
-			'../execution/unifiedHooksExecutor.js'
-		);
-		const {interpretHookResult} = await import(
-			'../execution/hookResultInterpreter.js'
-		);
-		const {sessionManager} = await import('../session/sessionManager.js');
+	if (hasPendingToolCallRound(messages)) return null;
 
-		const currentSession = sessionManager.getCurrentSession();
-		const conversationMessages = currentSession?.messages || messages;
-		const conversationJson = JSON.stringify(conversationMessages, null, 2);
+	// Shared session compaction runs this once for every compression mode.
+	if (!options?.beforeHookHandled) {
+		try {
+			const {unifiedHooksExecutor} = await import(
+				'../execution/unifiedHooksExecutor.js'
+			);
+			const {interpretHookResult} = await import(
+				'../execution/hookResultInterpreter.js'
+			);
+			const {sessionManager} = await import('../session/sessionManager.js');
 
-		const hookResult = await unifiedHooksExecutor.executeHooks(
-			'beforeCompress',
-			{messages: conversationMessages, conversationJson},
-		);
-		const interpreted = interpretHookResult('beforeCompress', hookResult);
+			const currentSession = sessionManager.getCurrentSession();
+			const conversationMessages = currentSession?.messages || messages;
+			const conversationJson = JSON.stringify(conversationMessages, null, 2);
 
-		if (interpreted.action === 'block') {
-			return {
-				summary: '',
-				usage: {prompt_tokens: 0, completion_tokens: 0, total_tokens: 0},
-				hookFailed: interpreted.hookFailed,
-				hookErrorDetails: interpreted.errorDetails,
-			};
+			const hookResult = await unifiedHooksExecutor.executeHooks(
+				'beforeCompress',
+				{messages: conversationMessages, conversationJson},
+			);
+			const interpreted = interpretHookResult('beforeCompress', hookResult);
+
+			if (interpreted.action === 'block') {
+				return {
+					summary: '',
+					usage: {prompt_tokens: 0, completion_tokens: 0, total_tokens: 0},
+					hookFailed: interpreted.hookFailed,
+					hookErrorDetails: interpreted.errorDetails,
+				};
+			}
+			if (interpreted.action === 'warn' && interpreted.warningMessage) {
+				console.warn(interpreted.warningMessage);
+			}
+		} catch (error) {
+			console.warn('Failed to execute beforeCompress hook:', error);
 		}
-		if (interpreted.action === 'warn' && interpreted.warningMessage) {
-			console.warn(interpreted.warningMessage);
-		}
-	} catch (error) {
-		console.warn('Failed to execute beforeCompress hook:', error);
 	}
 
 	const config = getSnowConfig();
+
+	if (hasPendingToolCallRound(messages)) return null;
 
 	if (messages.length === 0) {
 		console.warn('No messages to compress');
@@ -706,7 +510,9 @@ export async function compressContext(
 	const customSystemPrompt = getCustomSystemPrompt();
 
 	// 找到需要保留的消息起始位置
-	const preserveStartIndex = findPreserveStartIndex(messages);
+	const preserveStartIndex = options?.force
+		? messages.length
+		: findPreserveStartIndex(messages);
 
 	// 如果 preserveStartIndex 为 0，说明所有消息都需要保留（没有历史可压缩）
 	// 例如：整个对话只有一条 user→assistant(tool_calls)，无法压缩
@@ -719,11 +525,17 @@ export async function compressContext(
 
 	// 分离待压缩和待保留的消息
 	const messagesToCompress = messages.slice(0, preserveStartIndex);
+	// A compression hint must never change the cut or appear in a retained tool round.
+	if (options?.goalHint) {
+		messagesToCompress.push({
+			role: 'user',
+			userMessageSource: 'generated',
+			content: options.goalHint,
+		});
+	}
 	const preservedMessages = messages.slice(preserveStartIndex);
 
-	// CRITICAL: Clean orphaned tool_calls from preserved messages
-	// This prevents orphaned tool_calls from being saved to the new session
-	// When compression happens after tool_calls are saved but before tool_results are added
+	// Keep completed call/result pairs together when trimming existing history.
 	cleanOrphanedToolCalls(preservedMessages);
 
 	try {

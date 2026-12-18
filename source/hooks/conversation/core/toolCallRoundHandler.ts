@@ -333,6 +333,9 @@ export async function handleToolCallRound(ctx: {
 	});
 
 	const autoCompressOpts = {
+		systemMessages: conversationMessages.filter(
+			message => message.role === 'system',
+		),
 		getCurrentContextPercentage: options.getCurrentContextPercentage,
 		setMessages,
 		clearSavedMessages: options.clearSavedMessages,
@@ -407,7 +410,11 @@ export async function handleToolCallRound(ctx: {
 
 				conversationMessages.push({role: 'user', content: spawnedContent});
 				try {
-					await saveMessage({role: 'user', content: spawnedContent});
+					await saveMessage({
+						role: 'user',
+						content: spawnedContent,
+						userMessageSource: 'generated',
+					});
 				} catch (error) {
 					console.error('Failed to save spawned agent result:', error);
 				}

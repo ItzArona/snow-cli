@@ -229,6 +229,7 @@ export async function executeTask(
 		try {
 			await handleConversationWithTools({
 				userContent: messageForAI.content,
+				originalUserMessages: [prompt],
 				imageContents: [],
 				controller,
 				messages,

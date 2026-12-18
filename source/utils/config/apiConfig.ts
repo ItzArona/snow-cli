@@ -67,6 +67,9 @@ export interface ApiConfig {
 	chatThinking?: ChatThinkingConfig; // Chat API (DeepSeek) thinking configuration
 	enablePromptOptimization?: boolean; // Enable prompt optimization agent (default: true)
 	enableAutoCompress?: boolean; // Enable automatic context compression (default: true)
+	autoCompressMode?: 'token' | 'balanced';
+	maxConversationTurns?: number; // Provider model-turn budget (balanced mode; default 100)
+	autoCompressTurnThreshold?: number; // Early compaction trigger (default 85% of budget)
 	autoCompressThreshold?: number; // Auto compress threshold percentage (default: 80, range: 50-95)
 	showThinking?: boolean; // Show AI thinking process in UI (default: true)
 	// 流式长时无返回超时(单位: 秒,默认: 180)

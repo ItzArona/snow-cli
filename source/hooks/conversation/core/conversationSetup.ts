@@ -12,6 +12,7 @@ import {buildEditorContextContent} from './editorContextBuilder.js';
 import {cleanOrphanedToolCalls} from '../utils/messageCleanup.js';
 import type {ConversationHandlerOptions} from './conversationTypes.js';
 import {visionAgent} from '../../../agents/visionAgent.js';
+import {userInputMetadata} from '../../../utils/core/compactHistory.js';
 
 export type PreparedConversationSetup = {
 	conversationMessages: ChatMessage[];
@@ -64,6 +65,7 @@ export async function prepareConversationSetup(
 export async function appendUserMessageAndSyncContext(options: {
 	conversationMessages: ChatMessage[];
 	userContent: string;
+	originalUserMessages?: ConversationHandlerOptions['originalUserMessages'];
 	editorContext: ConversationHandlerOptions['editorContext'];
 	imageContents: ConversationHandlerOptions['imageContents'];
 	saveMessage: ConversationHandlerOptions['saveMessage'];
@@ -72,6 +74,7 @@ export async function appendUserMessageAndSyncContext(options: {
 	const {
 		conversationMessages,
 		userContent,
+		originalUserMessages = [userContent],
 		editorContext,
 		imageContents,
 		saveMessage,
@@ -100,6 +103,8 @@ export async function appendUserMessageAndSyncContext(options: {
 		await saveMessage({
 			role: 'user',
 			content: processedVisionContent.content,
+			...userInputMetadata(originalUserMessages),
+			editorContext,
 			images: processedVisionContent.images,
 		});
 	} catch (error) {

@@ -753,6 +753,9 @@ export class SSEServer {
 					sessionId?: string;
 				}>(req);
 
+				let sourceSession:
+					| import('../utils/session/sessionManager.js').Session
+					| undefined;
 				let messages: Array<{
 					role: string;
 					content: string;
@@ -774,6 +777,7 @@ export class SSEServer {
 						);
 						return;
 					}
+					sourceSession = session;
 					messages = session.messages || [];
 				} else {
 					res.writeHead(400, {
@@ -832,11 +836,31 @@ export class SSEServer {
 					return;
 				}
 
+				// Preserve the summary contract and return a handover with the original inputs.
+				const {getCompactHistoryFromSessionChain, buildCompactMessages} =
+					await import('../utils/core/compactHistory.js');
+				const cut = result.preservedMessageStartIndex ?? messages.length;
+				const history = sourceSession
+					? await sessionManager.getCompactHistory(sourceSession, cut)
+					: getCompactHistoryFromSessionChain(
+							[{messages: messages as import('./types.js').ChatMessage[]}],
+							cut,
+					  );
+				const [handover] = buildCompactMessages(
+					history,
+					'[Context Summary from Previous Conversation]\n\n' + result.summary,
+					result.preservedMessages,
+				);
 				res.writeHead(200, {
 					'Content-Type': 'application/json',
 					'Access-Control-Allow-Origin': '*',
 				});
-				res.end(JSON.stringify({success: true, result}));
+				res.end(
+					JSON.stringify({
+						success: true,
+						result: {...result, ...history, handover},
+					}),
+				);
 			} catch (error) {
 				res.writeHead(500, {
 					'Content-Type': 'application/json',

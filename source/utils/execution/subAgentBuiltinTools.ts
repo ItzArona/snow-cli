@@ -1,4 +1,6 @@
-import {getSubAgentMaxSpawnDepth} from '../config/projectSettings.js';
+import {canAgentDelegate} from './agentExecutionPolicy.js';
+import {buildAgentWorkerSystemPrompt} from '../../prompt/agentWorkerSystemPrompt.js';
+import type {SubAgent} from '../config/subAgentConfig.js';
 import {runningSubAgentTracker} from './runningSubAgentTracker.js';
 import type {MCPTool} from './mcpToolsManager.js';
 import type {ChatMessage} from '../../api/chat.js';
@@ -56,28 +58,14 @@ export function createSpawnSubAgentTool(): MCPTool {
 		type: 'function' as const,
 		function: {
 			name: 'spawn_sub_agent',
-			description: `Spawn a NEW sub-agent of a DIFFERENT type to get specialized help. The spawned agent runs in parallel and results are reported back automatically.
-
-**WHEN TO USE** — Only spawn when you genuinely need a different agent's specialization:
-- You are an Explore Agent and need code modifications → spawn agent_general
-- You are a General Purpose Agent and need deep code analysis → spawn agent_explore
-- You need a detailed implementation plan → spawn agent_plan
-- You need requirement clarification with user → spawn agent_analyze
-
-**WHEN NOT TO USE** — Do NOT spawn to offload YOUR OWN work:
-- NEVER spawn an agent of the same type as yourself to delegate your task — that is lazy and wasteful
-- NEVER spawn an agent just to "break work into pieces" if you can do it yourself
-- NEVER spawn when you are simply stuck — try harder or ask the user instead
-- If you can complete the task with your own tools, DO IT YOURSELF
-
-Available agent types: agent_explore (code exploration, read-only), agent_plan (planning, read-only), agent_general (full access, code modification), agent_analyze (requirement analysis), agent_qa (quality assurance, code review & testing), agent_debug (debug logging).`,
+			description: `Request a different specialist for a substantial independent task, only when this custom agent explicitly has delegation permission. Complete your own task directly. Never delegate a single command, a small edit, routine verification, or work outside your role. Missing capabilities must be reported to the lead, not bypassed by spawning an agent. Recursive delegation and exhausted depth are rejected.`,
 			parameters: {
 				type: 'object',
 				properties: {
 					agent_id: {
 						type: 'string',
 						description:
-							'The agent type to spawn. Must be a DIFFERENT type from yourself unless you have a very strong justification. (e.g., "agent_explore", "agent_plan", "agent_general", "agent_analyze", "agent_debug", or a user-defined agent ID).',
+							'The specialist agent ID. Must not match yourself or any ancestor in the delegation chain.',
 					},
 					prompt: {
 						type: 'string',
@@ -94,10 +82,10 @@ Available agent types: agent_explore (code exploration, read-only), agent_plan (
 export function injectBuiltinTools(
 	allowedTools: MCPTool[],
 	spawnDepth: number,
+	agent: Pick<SubAgent, 'id' | 'tools' | 'builtin'>,
 ): void {
-	const maxSpawnDepth = getSubAgentMaxSpawnDepth();
 	allowedTools.push(createSendMessageTool(), createQueryAgentsStatusTool());
-	if (spawnDepth < maxSpawnDepth) {
+	if (canAgentDelegate(agent, spawnDepth)) {
 		allowedTools.push(createSpawnSubAgentTool());
 	}
 }
@@ -123,7 +111,7 @@ export function buildPeerAgentsContext(
 			? ', or `spawn_sub_agent` to request a DIFFERENT type of agent for specialized help'
 			: '';
 		const spawnAdvice = canSpawn
-			? '\n\n**Spawn rules**: Only spawn agents of a DIFFERENT type for work you CANNOT do with your own tools. Complete your own task first — do NOT delegate it.'
+			? '\n\n**Spawn rules**: Delegate only substantial independent specialist work explicitly allowed by your configuration. Never relay a single command or bypass missing capabilities; report role mismatches to the lead.'
 			: '';
 		return `\n\n## Currently Running Peer Agents
 The following sub-agents are running in parallel with you. You can use \`query_agents_status\` to get real-time status, \`send_message_to_agent\` to communicate${spawnHint}.
@@ -137,7 +125,7 @@ If you discover information useful to another agent, proactively share it.${spaw
 		? '\n- `spawn_sub_agent`: Spawn a DIFFERENT type of agent for specialized help (do NOT spawn your own type to offload work)'
 		: '';
 	const spawnUsage = canSpawn
-		? '\n\n**Spawn rules**: Only use `spawn_sub_agent` when you genuinely need a different agent\'s specialization (e.g., you are read-only but need code changes). NEVER spawn to delegate your own task or to "parallelize" work you should do yourself.'
+		? '\n\n**Spawn rules**: Only delegate substantial independent specialist work explicitly permitted by your configuration. Never delegate a single command or small edit, or bypass missing capabilities. Return out-of-role work to the lead.'
 		: '';
 	return `\n\n## Agent Collaboration Tools
 You have access to these collaboration tools:
@@ -151,7 +139,7 @@ export async function buildInitialMessages(
 	instanceId: string | undefined,
 	spawnDepth: number,
 ): Promise<ChatMessage[]> {
-	const canSpawn = spawnDepth < getSubAgentMaxSpawnDepth();
+	const canSpawn = canAgentDelegate(agent, spawnDepth);
 	const otherAgentsContext = buildPeerAgentsContext(instanceId, canSpawn);
 
 	let customRoleContent: string | null = null;
@@ -164,7 +152,6 @@ export async function buildInitialMessages(
 		// roleSubagent module unavailable, skip custom role
 	}
 
-	let finalPrompt = prompt;
 	let combinedRole = '';
 	if (customRoleContent) {
 		combinedRole += customRoleContent;
@@ -172,17 +159,15 @@ export async function buildInitialMessages(
 	if (agent.role) {
 		combinedRole += (combinedRole ? '\n\n' : '') + agent.role;
 	}
-	if (combinedRole) {
-		finalPrompt = `${prompt}\n\n${combinedRole}`;
-	}
-	if (otherAgentsContext) {
-		finalPrompt = `${finalPrompt}${otherAgentsContext}`;
-	}
-
 	return [
 		{
-			role: 'user',
-			content: finalPrompt,
+			role: 'system',
+			content: buildAgentWorkerSystemPrompt(
+				agent.name,
+				`${combinedRole}${otherAgentsContext}`,
+				canSpawn,
+			),
 		},
+		{role: 'user', content: prompt},
 	];
 }

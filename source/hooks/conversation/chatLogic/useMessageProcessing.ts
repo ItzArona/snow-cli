@@ -6,14 +6,8 @@ import {
 	parseAndValidateFileReferences,
 	createMessageWithFileInstructions,
 } from '../../../utils/core/fileUtils.js';
-import {
-	shouldAutoCompress,
-	performAutoCompression,
-} from '../../../utils/core/autoCompress.js';
-import {
-	getSnowConfig,
-	DEFAULT_AUTO_COMPRESS_THRESHOLD,
-} from '../../../utils/config/apiConfig.js';
+import {performAutoCompression} from '../../../utils/core/autoCompress.js';
+import {getSnowConfig} from '../../../utils/config/apiConfig.js';
 import {runningSubAgentTracker} from '../../../utils/execution/runningSubAgentTracker.js';
 import {teamTracker} from '../../../utils/execution/teamTracker.js';
 import {compressionCoordinator} from '../../../utils/core/compressionCoordinator.js';
@@ -24,6 +18,7 @@ import {
 	shouldNotifyAgentTurnCompletion,
 } from '../../../utils/platform/notification.js';
 import {hasEnabledHookActions} from '../../../utils/config/hooksConfig.js';
+import {getAutoCompressionDecision} from '../../../utils/core/autoCompressionPolicy.js';
 
 interface MessageTarget {
 	instanceId: string;
@@ -167,23 +162,17 @@ export function useMessageProcessing(props: UseChatLogicProps) {
 		images?: Array<{data: string; mimeType: string}>,
 		useBasicModel?: boolean,
 		hideUserMessage?: boolean,
-		/**
-		 * Optional text for the chat bubble only.
-		 * When onUserMessage hooks replace the prompt (exit 1 inject), keep the
-		 * user-typed text visible while `message` (possibly enriched) goes to the AI.
-		 */
+		// Keep the submitted text for both the bubble and session history.
 		displayMessage?: string,
 	) => {
 		const turnStartTime = Date.now();
 		const autoCompressConfig = getSnowConfig();
-		if (
-			autoCompressConfig.enableAutoCompress !== false &&
-			shouldAutoCompress(
-				currentContextPercentageRef.current,
-				autoCompressConfig.autoCompressThreshold ??
-					DEFAULT_AUTO_COMPRESS_THRESHOLD,
-			)
-		) {
+		const compressionDecision = getAutoCompressionDecision(
+			autoCompressConfig,
+			currentContextPercentageRef.current,
+			sessionManager.getCurrentSession(),
+		);
+		if (compressionDecision.shouldCompress) {
 			setIsCompressing(true);
 			streamingState.setIsAutoCompressing(true);
 			setCompressionError(null);
@@ -192,20 +181,34 @@ export function useMessageProcessing(props: UseChatLogicProps) {
 			let lastCompressionStep: string | null = 'saving';
 			props.onCompressionStatus?.({
 				step: 'saving',
-				message: 'Auto-compressing context due to token limit...',
+				message: 'Auto-compressing context due to token/turn budget...',
 				sessionId,
 			});
 
 			await compressionCoordinator.acquireLock('main');
 			try {
 				sessionId = sessionManager.getCurrentSession()?.id;
-				const compressionResult = await performAutoCompression(
+				let compressionResult = await performAutoCompression(
 					sessionId,
 					status => {
 						lastCompressionStep = status?.step ?? null;
 						props.onCompressionStatus?.(status);
 					},
+					{
+						mode: compressionDecision.turnLimit ? 'force' : 'normal',
+						requireTurnReduction: compressionDecision.turnLimit,
+					},
 				);
+				if (!compressionResult && compressionDecision.mode === 'balanced') {
+					compressionResult = await performAutoCompression(
+						sessionId,
+						status => props.onCompressionStatus?.(status),
+						{
+							mode: 'emergency',
+							requireTurnReduction: compressionDecision.turnLimit,
+						},
+					);
+				}
 
 				if (compressionResult && (compressionResult as any).hookFailed) {
 					const errorMsg = 'Blocked by beforeCompress hook';
@@ -263,10 +266,7 @@ export function useMessageProcessing(props: UseChatLogicProps) {
 		streamingState.setRetryStatus(null);
 
 		// UI bubble: prefer user-typed text when hooks rewrote the AI prompt.
-		const uiSource =
-			typeof displayMessage === 'string' && displayMessage.length > 0
-				? displayMessage
-				: message;
+		const uiSource = displayMessage ?? message;
 		const {cleanContent, validFiles} = await parseAndValidateFileReferences(
 			uiSource,
 		);
@@ -309,15 +309,9 @@ export function useMessageProcessing(props: UseChatLogicProps) {
 		const controller = new AbortController();
 		streamingState.setAbortController(controller);
 
-		// originalMessage = what the user typed (for session originalContent).
-		// optimizedMessage / AI body may be hook-enriched.
-		let originalMessage = uiSource;
-		let optimizedMessage = aiSource;
-		let optimizedCleanContent = aiCleanContent;
-
 		try {
 			const messageForAI = createMessageWithFileInstructions(
-				optimizedCleanContent,
+				aiCleanContent,
 				regularFiles,
 				vscodeState.vscodeConnected ? vscodeState.editorContext : undefined,
 			);
@@ -337,22 +331,6 @@ export function useMessageProcessing(props: UseChatLogicProps) {
 			} catch (err) {
 				console.error('[goal] consumePendingContinuation failed:', err);
 			}
-
-			const saveMessageWithOriginal = async (msg: any) => {
-				if (msg.role === 'user' && optimizedMessage !== originalMessage) {
-					await saveMessage({
-						...msg,
-						originalContent: originalMessage,
-						editorContext: messageForAI.editorContext,
-					});
-				} else {
-					await saveMessage({
-						...msg,
-						editorContext:
-							msg.role === 'user' ? messageForAI.editorContext : undefined,
-					});
-				}
-			};
 
 			// /goal: 跟踪本轮 token 用量。包装 setContextUsage，每次更新都把
 			// total_tokens 增量累加给 goalManager；超出预算时切到 budget-limited。
@@ -377,11 +355,12 @@ export function useMessageProcessing(props: UseChatLogicProps) {
 			try {
 				await handleConversationWithTools({
 					userContent: messageForAI.content,
+					originalUserMessages: hideUserMessage ? null : [uiSource],
 					editorContext: messageForAI.editorContext,
 					imageContents,
 					controller,
 					messages,
-					saveMessage: saveMessageWithOriginal,
+					saveMessage,
 					setMessages,
 					setStreamTokenCount: streamingState.setStreamTokenCount,
 					requestToolConfirmation,
@@ -942,6 +921,7 @@ export function useMessageProcessing(props: UseChatLogicProps) {
 			try {
 				await handleConversationWithTools({
 					userContent: messageForAI.content,
+					originalUserMessages: messagesToProcess.map(m => m.text),
 					editorContext: messageForAI.editorContext,
 					imageContents,
 					controller,

@@ -6,6 +6,10 @@ import {fileURLToPath} from 'node:url';
 import {getConversationContext} from '../codebase/conversationContext.js';
 import type {ChatMessage} from '../../api/chat.js';
 import {buildSessionIdentityEnv} from './sessionIdentityEnv.js';
+import {
+	getChildAgentBoundary,
+	getAgentToolPermissionError,
+} from './agentExecutionPolicy.js';
 
 import {
 	runningSubAgentTracker,
@@ -35,6 +39,7 @@ export interface ChildProcessRequestMessage {
 	kind:
 		| 'toolConfirmation'
 		| 'isToolAutoApproved'
+		| 'isPlanApproved'
 		| 'userQuestion'
 		| 'addToAlwaysApproved';
 	payload: any;
@@ -79,6 +84,7 @@ interface SubAgentChildPayload extends BaseChildPayload {
 	prompt: string;
 	instanceId?: string;
 	spawnDepth: number;
+	ancestorAgentIds?: string[];
 	/**
 	 * Resume context: full conversation history of a previous run of the same
 	 * logical sub-agent session. When present, the child worker RE-ACTIVATES
@@ -276,6 +282,7 @@ async function handleChildRequest(
 		| 'isToolAutoApproved'
 		| 'addToAlwaysApproved'
 		| 'requestUserQuestion'
+		| 'payload'
 	>,
 ): Promise<void> {
 	const reply = (payload: any) =>
@@ -301,6 +308,13 @@ async function handleChildRequest(
 				const value = options.isToolAutoApproved
 					? options.isToolAutoApproved(message.payload.toolName)
 					: false;
+				reply({ok: true, value});
+				break;
+			}
+			case 'isPlanApproved': {
+				const value =
+					options.payload.kind === 'teammate' &&
+					teamTracker.isPlanApproved(options.payload.instanceId);
 				reply({ok: true, value});
 				break;
 			}
@@ -483,13 +497,17 @@ export async function executeSubAgentInChildProcess(
 	spawnDepth: number = 0,
 	resumeMessages?: ChatMessage[],
 ): Promise<SubAgentResult> {
+	const boundary = getChildAgentBoundary(agentId, spawnDepth);
+	if (boundary.error)
+		return {success: false, result: '', error: boundary.error};
 	return await runAgentChildProcess<SubAgentResult>({
 		payload: buildChildPayloadWithConversationContext({
 			kind: 'subagent',
 			agentId,
 			prompt,
 			instanceId,
-			spawnDepth,
+			spawnDepth: boundary.spawnDepth,
+			ancestorAgentIds: boundary.ancestorAgentIds,
 			yoloMode,
 			resumeMessages,
 		}),
@@ -514,6 +532,9 @@ export async function executeTeammateInChildProcess(
 	options: TeammateExecutionOptions,
 	instanceId: string,
 ): Promise<TeammateExecutionResult> {
+	const permissionError = getAgentToolPermissionError('team-spawn_teammate');
+	if (permissionError)
+		return {success: false, result: '', error: permissionError};
 	return await runAgentChildProcess<TeammateExecutionResult>({
 		payload: buildChildPayloadWithConversationContext({
 			kind: 'teammate',

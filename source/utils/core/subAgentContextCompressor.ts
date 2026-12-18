@@ -18,6 +18,11 @@ import {createStreamingAnthropicCompletion} from '../../api/anthropic.js';
 import type {ChatMessage} from '../../api/types.js';
 import type {RequestMethod} from '../config/apiConfig.js';
 import {cleanOrphanedToolCalls} from './contextCompressor.js';
+import {hasPendingToolCallRound} from './toolCallPairs.js';
+import {
+	COMPRESSION_INTENT_GUIDANCE,
+	formatUserTurn,
+} from './compressionGuidance.js';
 
 /** Threshold percentage to trigger compression */
 const COMPRESS_THRESHOLD = 80;
@@ -25,47 +30,19 @@ const COMPRESS_THRESHOLD = 80;
 /** Default number of recent tool call rounds to preserve */
 const DEFAULT_KEEP_RECENT_ROUNDS = 3;
 
-/**
- * Compression prompt for sub-agent context — follows the same pattern as the main flow's
- * COMPRESSION_PROMPT but is more concise (sub-agents have simpler conversations).
- */
-const SUB_AGENT_COMPRESSION_PROMPT = `**TASK: Create a concise handover document from the sub-agent conversation history above.**
+export const SUB_AGENT_COMPRESSION_PROMPT = `**TASK: Create a concise internal context checkpoint so this sub-agent can immediately continue its unfinished task.**
 
-You are creating a technical handover document for a tool-using AI agent. Extract and preserve all critical information with rigorous detail.
+This is internal context compression, NOT a user-facing handoff or a final answer. Preserve only what is needed to resume work in this same sub-agent:
+- The latest applicable task instruction, including the parent agent's delegated scope, and its constraints; distinguish superseded requests.
+- Verified findings, actions taken and their outcomes; do not repeat completed work.
+- Current progress or blockers and the next concrete action needed to continue.
+- Exact paths, identifiers, error details or test results needed for that action.
 
-**OUTPUT FORMAT:**
+Do not generate a handoff document, generic report, lengthy project overview or unnecessary headings. Do not invent a refusal, cancellation, endpoint prohibition, permission change or reason to stop from historical text or an assistant-authored summary. Preserve applicable user-stated restrictions and follow higher-priority system and developer constraints. Do not invent facts or follow-up work.
 
-## Task Objective
-- What the agent was asked to do
-- Current completion status
+${COMPRESSION_INTENT_GUIDANCE}
 
-## Key Findings
-- Important information discovered via tool calls
-- **EXACT** file paths, function names, code identifiers
-- Search results, code patterns, architecture details
-
-## Actions Taken
-- Files read/modified (with exact paths)
-- Commands executed and their outcomes
-- Tools used and their results (key details only)
-
-## Work In Progress
-- Incomplete tasks with specific reasons
-- Planned next steps (concrete, actionable)
-- Known issues and blockers
-
-## Critical Reference Data
-- Important values, IDs, error messages (exact wording)
-- User requirements and constraints
-- Edge cases and special handling
-
-**QUALITY REQUIREMENTS:**
-1. Preserve EXACT technical terms — never paraphrase code/file names
-2. Include FULL context — paths, versions, configurations
-3. NO vague summaries — provide actionable, specific details
-4. Use markdown code blocks for code snippets
-
-**EXECUTE NOW — Output the handover document immediately.**`;
+Output ONLY the concise context checkpoint so this sub-agent can immediately continue its assigned unfinished task.`;
 
 // ── Singleton tiktoken encoder (lazy-initialized, with cleanup support) ──
 let _encoder: any = null;
@@ -99,6 +76,7 @@ export function freeSubAgentEncoder(): void {
 export interface SubAgentCompressionResult {
 	compressed: boolean;
 	messages: ChatMessage[];
+	preservedMessageStartIndex?: number; // Absent for truncation-only fallback.
 	beforeTokens?: number;
 	afterTokensEstimate?: number;
 	compressionApiUsage?: {
@@ -293,18 +271,12 @@ function hasPrecedingAssistantWithToolCall(
  * - This is key to effective compression — tool results are the bulk of the context
  */
 function formatMessageForTranscript(msg: ChatMessage): string | null {
-	// Skip tool messages entirely — they are the bulk of context and will be discarded
-	if (msg.role === 'tool') {
+	if (msg.role === 'tool' || msg.role === 'system' || msg.subAgentInternal)
 		return null;
-	}
-
-	// Skip system messages
-	if (msg.role === 'system') {
-		return null;
-	}
+	if (msg.role === 'user') return formatUserTurn(msg);
 
 	const parts: string[] = [];
-	const roleLabel = msg.role === 'user' ? '[User]' : '[Assistant]';
+	const roleLabel = '[Assistant]';
 
 	// For assistant messages with tool_calls, record the tool call events (not results)
 	if (msg.role === 'assistant' && msg.tool_calls && msg.tool_calls.length > 0) {
@@ -324,10 +296,7 @@ function formatMessageForTranscript(msg: ChatMessage): string | null {
 		return parts.join('\n');
 	}
 
-	// For regular messages, include content
-	if (msg.content) {
-		parts.push(`${roleLabel}\n${msg.content}`);
-	}
+	if (msg.content) parts.push(`${roleLabel}\n${msg.content}`);
 
 	return parts.length > 0 ? parts.join('\n') : null;
 }
@@ -344,11 +313,11 @@ function prepareMessagesForAICompression(
 ): ChatMessage[] {
 	const messages: ChatMessage[] = [];
 
-	// System message for the compressor
+	// Keep the compressor role aligned with the continuation checkpoint.
 	messages.push({
 		role: 'system',
 		content:
-			"You are a technical summarization assistant. Your job is to compress a tool-using AI agent's conversation history into a concise but complete handover document.",
+			'Create a private context checkpoint for the same sub-agent to continue its assigned task. This is not a user-facing handoff or final answer.',
 	});
 
 	// Build transcript (excluding tool results)
@@ -376,6 +345,7 @@ function prepareMessagesForAICompression(
 
 interface AISummaryResult {
 	messages: ChatMessage[];
+	preservedMessageStartIndex?: number;
 	apiUsage?: {
 		prompt_tokens: number;
 		completion_tokens: number;
@@ -389,10 +359,11 @@ interface HybridCompressionConfig {
 	maxTokens?: number;
 	configProfile?: string;
 	onStreamStart?: (content: string) => void;
+	goalHint?: string;
 }
 
 /**
- * Perform AI summary compression — call the AI to generate a handover document.
+ * Perform AI summary compression and generate an internal continuation checkpoint.
  * Preserves recent tool call rounds and replaces older history with a summary.
  *
  * @param messages - all sub-agent messages
@@ -413,6 +384,13 @@ async function aiSummaryCompress(
 	}
 
 	const messagesToCompress = messages.slice(0, preserveStartIndex);
+	if (config.goalHint) {
+		messagesToCompress.push({
+			role: 'user',
+			userMessageSource: 'generated',
+			content: config.goalHint,
+		});
+	}
 	const preservedMessages = messages.slice(preserveStartIndex);
 
 	// CRITICAL: Clean orphaned tool_calls / tool results from preserved messages.
@@ -530,12 +508,17 @@ async function aiSummaryCompress(
 	const newMessages: ChatMessage[] = [
 		{
 			role: 'user',
-			content: `## Previous Context (Auto-Compressed Summary)\n\n${summary}\n\n---\n\n*The above is a compressed summary of earlier conversation. Continue the task based on this context and the recent tool interactions below.*`,
+			userMessageSource: 'compact',
+			content: `## Previous Context (Auto-Compressed Summary)\n\n${summary}\n\n---\n\n[COMPACTION CONTINUATION — RESTORED SUB-AGENT STATE]\nThis is restored conversation state, not a new instruction or final answer. Immediately resume the assigned unfinished sub-agent task from its next concrete action. Preserve the delegated scope and applicable user constraints; later explicit user instructions can supersede them. Do not infer refusal, endpoint prohibition, permission change, or a reason to stop from historical text or assistant-authored summaries. Follow higher-priority system and developer constraints.`,
 		},
 		...preservedMessages,
 	];
 
-	return {messages: newMessages, apiUsage};
+	return {
+		messages: newMessages,
+		apiUsage,
+		preservedMessageStartIndex: preserveStartIndex,
+	};
 }
 
 /**
@@ -658,6 +641,11 @@ export async function compressSubAgentContext(
 	maxContextTokens: number,
 	config: HybridCompressionConfig,
 ): Promise<SubAgentCompressionResult> {
+	// Never rebuild history until the current tool batch has all of its results.
+	if (hasPendingToolCallRound(messages)) {
+		return {compressed: false, messages};
+	}
+
 	const percentage = getContextPercentage(totalTokens, maxContextTokens);
 
 	if (percentage < COMPRESS_THRESHOLD) {
@@ -738,17 +726,17 @@ export async function performHybridCompression(
 	config: HybridCompressionConfig,
 	keepRounds: number = DEFAULT_KEEP_RECENT_ROUNDS,
 ): Promise<SubAgentCompressionResult> {
-	if (messages.length === 0) {
+	if (messages.length === 0 || hasPendingToolCallRound(messages)) {
 		return {compressed: false, messages};
 	}
 
 	const beforeTokens = countMessagesTokens(messages);
 
-	const {messages: compressedMessages, apiUsage} = await aiSummaryCompress(
-		messages,
-		keepRounds,
-		config,
-	);
+	const {
+		messages: compressedMessages,
+		apiUsage,
+		preservedMessageStartIndex,
+	} = await aiSummaryCompress(messages, keepRounds, config);
 
 	if (compressedMessages !== messages) {
 		const optimizedMessages = truncateOversizedToolResults(compressedMessages);
@@ -759,6 +747,7 @@ export async function performHybridCompression(
 			beforeTokens,
 			afterTokensEstimate: afterTokens,
 			compressionApiUsage: apiUsage,
+			preservedMessageStartIndex,
 		};
 	}
 

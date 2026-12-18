@@ -1,15 +1,11 @@
 import type {Message} from '../../../ui/components/chat/MessageList.js';
 import type {CompressionStatus} from '../../../ui/components/compression/CompressionStatus.js';
-import {
-	getSnowConfig,
-	DEFAULT_AUTO_COMPRESS_THRESHOLD,
-} from '../../../utils/config/apiConfig.js';
-import {
-	shouldAutoCompress,
-	performAutoCompression,
-} from '../../../utils/core/autoCompress.js';
+import {getSnowConfig} from '../../../utils/config/apiConfig.js';
+import {performAutoCompression} from '../../../utils/core/autoCompress.js';
 import {sessionManager} from '../../../utils/session/sessionManager.js';
 import {compressionCoordinator} from '../../../utils/core/compressionCoordinator.js';
+import {cleanToolCallPairs} from '../../../utils/core/toolCallPairs.js';
+import {getAutoCompressionDecision} from '../../../utils/core/autoCompressionPolicy.js';
 
 export type AutoCompressOptions = {
 	getCurrentContextPercentage?: () => number;
@@ -25,6 +21,7 @@ export type AutoCompressOptions = {
 	compressingLabel?: string;
 	onCompressionStatus?: (status: CompressionStatus | null) => void;
 	setIsAutoCompressing?: (value: boolean) => void;
+	systemMessages?: import('../../../api/types.js').ChatMessage[];
 };
 
 export type AutoCompressResult = {
@@ -44,16 +41,13 @@ export async function handleAutoCompression(
 ): Promise<AutoCompressResult> {
 	const config = getSnowConfig();
 
-	if (
-		config.enableAutoCompress === false ||
-		!options.getCurrentContextPercentage ||
-		!shouldAutoCompress(
-			options.getCurrentContextPercentage(),
-			config.autoCompressThreshold ?? DEFAULT_AUTO_COMPRESS_THRESHOLD,
-		)
-	) {
-		return {compressed: false, hookFailed: false};
-	}
+	const sessionBeforeCompression = sessionManager.getCurrentSession();
+	const decision = getAutoCompressionDecision(
+		config,
+		options.getCurrentContextPercentage?.() ?? 0,
+		sessionBeforeCompression,
+	);
+	if (!decision.shouldCompress) return {compressed: false, hookFailed: false};
 
 	options.setIsAutoCompressing?.(true);
 
@@ -76,10 +70,21 @@ export async function handleAutoCompression(
 			options.onCompressionStatus?.(status);
 		};
 
-		const compressionResult = await performAutoCompression(
+		let compressionResult = await performAutoCompression(
 			session?.id,
 			onStatusUpdate,
+			{
+				mode: decision.turnLimit ? 'force' : 'normal',
+				requireTurnReduction: decision.turnLimit,
+			},
 		);
+		if (!compressionResult && decision.mode === 'balanced') {
+			compressionResult = await performAutoCompression(
+				session?.id,
+				onStatusUpdate,
+				{mode: 'emergency', requireTurnReduction: decision.turnLimit},
+			);
+		}
 
 		// Only clear status on success/hookFailed;
 		// failed status will auto-dismiss after 5s (handled by performAutoCompression)
@@ -97,8 +102,8 @@ export async function handleAutoCompression(
 			};
 		}
 
-		if (compressionResult && options.clearSavedMessages) {
-			options.clearSavedMessages();
+		if (compressionResult) {
+			options.clearSavedMessages?.();
 			options.setMessages(compressionResult.uiMessages);
 			if (options.setRemountKey) {
 				options.setRemountKey(prev => prev + 1);
@@ -116,9 +121,16 @@ export async function handleAutoCompression(
 
 			// Rebuild conversation messages from new session
 			const updatedSession = sessionManager.getCurrentSession();
-			const updatedConversationMessages: any[] = [];
+			const updatedConversationMessages: any[] = [
+				...(options.systemMessages ?? []),
+			];
 			if (updatedSession && updatedSession.messages.length > 0) {
-				updatedConversationMessages.push(...updatedSession.messages);
+				updatedConversationMessages.push(
+					...updatedSession.messages.filter(
+						message => !message.subAgentInternal,
+					),
+				);
+				cleanToolCallPairs(updatedConversationMessages);
 			}
 
 			options.setIsAutoCompressing?.(false);

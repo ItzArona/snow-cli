@@ -13,6 +13,8 @@ import type {SubAgentExecutionContext} from './subAgentTypes.js';
 import type {ChatMessage} from '../../api/chat.js';
 import type {MCPTool} from './mcpToolsManager.js';
 import {compressionCoordinator} from '../core/compressionCoordinator.js';
+import {hasPendingToolCallRound} from '../core/toolCallPairs.js';
+import {ensureAgentWorkerSystemPrompt} from '../../prompt/agentWorkerSystemPrompt.js';
 
 export interface StreamProcessResult {
 	currentContent: string;
@@ -41,6 +43,7 @@ export function createApiStream(
 				sessionId,
 				configProfile,
 				isSubAgentRequest: true,
+				includeBuiltinSystemPrompt: false,
 			},
 			abortSignal,
 		);
@@ -54,6 +57,7 @@ export function createApiStream(
 				tools: allowedTools,
 				configProfile,
 				isSubAgentRequest: true,
+				includeBuiltinSystemPrompt: false,
 			},
 			abortSignal,
 		);
@@ -70,6 +74,7 @@ export function createApiStream(
 				sessionId,
 				configProfile,
 				isSubAgentRequest: true,
+				includeBuiltinSystemPrompt: false,
 			},
 			abortSignal,
 		);
@@ -84,6 +89,7 @@ export function createApiStream(
 			sessionId,
 			configProfile,
 			isSubAgentRequest: true,
+			includeBuiltinSystemPrompt: false,
 		},
 		abortSignal,
 	);
@@ -243,7 +249,13 @@ export async function handleContextCompression(
 	config: any,
 	model: string,
 ): Promise<boolean> {
-	if (ctx.latestTotalTokens <= 0 || !config.maxContextTokens) {
+	if (
+		config.enableAutoCompress === false ||
+		ctx.abortSignal?.aborted ||
+		ctx.latestTotalTokens <= 0 ||
+		!config.maxContextTokens ||
+		hasPendingToolCallRound(ctx.messages)
+	) {
 		return false;
 	}
 
@@ -278,6 +290,10 @@ export async function handleContextCompression(
 			retryAttempt <= COMPRESS_MAX_RETRIES;
 			retryAttempt++
 		) {
+			if (ctx.abortSignal?.aborted || hasPendingToolCallRound(ctx.messages)) {
+				return false;
+			}
+
 			try {
 				compressionResult = await compressSubAgentContext(
 					ctx.messages,
@@ -317,9 +333,18 @@ export async function handleContextCompression(
 			}
 		}
 
+		if (ctx.abortSignal?.aborted || hasPendingToolCallRound(ctx.messages)) {
+			return false;
+		}
+
 		if (compressionResult?.compressed) {
 			ctx.messages.length = 0;
-			ctx.messages.push(...compressionResult.messages);
+			ctx.messages.push(
+				...ensureAgentWorkerSystemPrompt(
+					compressionResult.messages,
+					ctx.workerSystemPrompt,
+				),
+			);
 
 			if (compressionResult.afterTokensEstimate) {
 				ctx.latestTotalTokens = compressionResult.afterTokensEstimate;

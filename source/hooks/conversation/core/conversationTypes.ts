@@ -31,6 +31,8 @@ export type BuddyProgressEvent = {
 
 export type ConversationHandlerOptions = {
 	userContent: string;
+	// Before hooks, file expansion or vision conversion. null = automatic turn.
+	originalUserMessages?: string[] | null;
 	editorContext?: {
 		workspaceFolder?: string;
 		activeFile?: string;

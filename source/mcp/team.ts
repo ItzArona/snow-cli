@@ -207,6 +207,11 @@ export class TeamService {
 
 	async execute(options: TeamToolExecutionOptions): Promise<any> {
 		const {toolName, args} = options;
+		const {getAgentToolPermissionError} = await import(
+			'../utils/execution/agentExecutionPolicy.js'
+		);
+		const permissionError = getAgentToolPermissionError(`team-${toolName}`);
+		if (permissionError) throw new Error(permissionError);
 
 		switch (toolName) {
 			case 'spawn_teammate':
@@ -958,13 +963,34 @@ export class TeamService {
 			return {success: false, error: 'No active team to clean up.'};
 		}
 
-		const running = teamTracker.getRunningTeammates();
+		// Teammates may still be registered for a brief moment after
+		// shutdown_teammate, because their unregister runs asynchronously
+		// (abort → auto-commit → unregister). Immediately refusing here caused a
+		// death loop where the lead repeatedly retried cleanup while the tracker
+		// was still draining. Signal abort to any stragglers and wait a bounded
+		// grace period for the tracker to drain before deciding.
+		let running = teamTracker.getRunningTeammates();
 		if (running.length > 0) {
-			return {
-				success: false,
-				error: `Cannot clean up: ${running.length} teammate(s) still running. Shut them down first.`,
-				runningTeammates: running.map(t => t.memberName),
-			};
+			teamTracker.abortAllTeammates();
+
+			const graceMs = 10_000;
+			const pollMs = 250;
+			const deadline = Date.now() + graceMs;
+			while (Date.now() < deadline) {
+				await new Promise(resolve => setTimeout(resolve, pollMs));
+				running = teamTracker.getRunningTeammates();
+				if (running.length === 0) break;
+			}
+
+			// Any teammate still registered after the grace period is force removed
+			// from the tracker so cleanup can complete (worktrees are force-removed
+			// below regardless). Their work was auto-committed on the abort path
+			// before unregister, so clearing the tracker entry here does not
+			// discard committed work.
+			running = teamTracker.getRunningTeammates();
+			for (const straggler of running) {
+				teamTracker.unregister(straggler.instanceId);
+			}
 		}
 
 		// Check for unmerged work
@@ -1053,7 +1079,7 @@ export class TeamService {
 			{
 				name: 'spawn_teammate',
 				description:
-					'Spawn a new teammate agent that works independently in its own Git worktree. Each teammate has full tool access and can communicate with other teammates.',
+					'Spawn a teammate for substantial independent parallel work in its own Git worktree. Optional, not required for small edits or single commands. Recognized specialist roles enforce their tool allowlist; teammates cannot spawn agents or use lead-only team/session tools.',
 				inputSchema: {
 					type: 'object',
 					properties: {
@@ -1065,7 +1091,7 @@ export class TeamService {
 						role: {
 							type: 'string',
 							description:
-								"Optional role description guiding the teammate's focus area.",
+								'Optional specialist ID/name (explore, agent_explore, plan, general, qa, etc.) to enforce its tool allowlist, or a free-form focus description. Explore is read-only; assign edits and command execution to general instead.',
 						},
 						prompt: {
 							type: 'string',

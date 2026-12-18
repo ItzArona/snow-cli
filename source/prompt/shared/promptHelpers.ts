@@ -171,7 +171,16 @@ export function getSystemEnvironmentInfo(
 
 	return `Platform: ${platform}
 Shell: ${shell}
-Working Directory: ${workingDirectory}`;
+Working Directory: ${workingDirectory}
+
+Temporary files (when writes are allowed):
+- For scratch scripts, intermediate downloads, command output and disposable test files, use .snow/temp/ under the active project or assigned worktree root. For this working directory: ${path.join(
+		workingDirectory,
+		'.snow',
+		'temp',
+	)}. Create it only when needed; use unique names and clean up only your own files.
+- Pass explicit paths to tools and shell commands. When supported, set TEMP, TMP or TMPDIR for that command only. Avoid system temp directories, drive roots, the project root itself and paths outside the workspace. If the project temp directory cannot be used, ask before choosing another location unless the user specified one.
+- Keep requested deliverables and normal project outputs in their intended locations.`;
 }
 
 /**

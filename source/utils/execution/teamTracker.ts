@@ -368,6 +368,10 @@ class TeamTracker {
 		const from = this.teammates.get(fromInstanceId);
 		if (!from) return false;
 
+		// A revised plan supersedes outstanding requests from the same teammate.
+		this.planApprovals = this.planApprovals.filter(
+			a => a.fromInstanceId !== fromInstanceId || a.status !== 'pending',
+		);
 		this.planApprovals.push({
 			fromInstanceId,
 			fromMemberId: from.memberId,
@@ -383,6 +387,14 @@ class TeamTracker {
 
 	getPendingApprovals(): PlanApprovalRequest[] {
 		return this.planApprovals.filter(a => a.status === 'pending');
+	}
+
+	/** Returns true if the given teammate currently has an APPROVED plan. */
+	isPlanApproved(fromInstanceId: string): boolean {
+		const approval = this.planApprovals.findLast(
+			a => a.fromInstanceId === fromInstanceId,
+		);
+		return approval?.status === 'approved';
 	}
 
 	resolvePlanApproval(

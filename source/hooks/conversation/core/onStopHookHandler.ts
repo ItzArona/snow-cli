@@ -48,7 +48,7 @@ export async function handleOnStopHooks(
 
 			if (injected.role === 'user') {
 				conversationMessages.push(chatMsg);
-				await saveMessage(chatMsg);
+				await saveMessage({...chatMsg, userMessageSource: 'generated'});
 			}
 
 			setMessages(prev => [

@@ -14,6 +14,11 @@ import {interpretHookResult} from './hookResultInterpreter.js';
 import {connectionManager} from '../connection/ConnectionManager.js';
 import {emitSubAgentMessage} from './subAgentTypes.js';
 import type {SubAgentExecutionContext, ChatMessage} from './subAgentTypes.js';
+import {
+	getAgentSpawnPermissionError,
+	getAgentToolPermissionError,
+	runWithAgentExecutionPolicy,
+} from './agentExecutionPolicy.js';
 
 export interface InterceptResult {
 	remainingToolCalls: any[];
@@ -313,13 +318,21 @@ export async function interceptSpawnSubAgent(
 					return {result: undefined, outputContent: resultContent};
 				}
 
-				if (spawnAgentId === ctx.agent.id) {
+				const permissionError =
+					getAgentToolPermissionError('spawn_sub_agent', ctx.executionPolicy) ||
+					getAgentSpawnPermissionError(
+						spawnAgentId,
+						ctx.spawnDepth,
+						ctx.executionPolicy.ancestorAgentIds,
+						ctx.executionPolicy,
+					);
+				if (permissionError) {
 					const resultContent = JSON.stringify({
 						success: false,
-						error: `REJECTED: You (${ctx.agent.name}) attempted to spawn another "${spawnAgentId}" which is the SAME type as yourself. This is not allowed because it wastes resources and delegates work you should complete yourself. If you need help from a DIFFERENT specialization, spawn a different agent type. If the task is within your capabilities, do it yourself.`,
+						error: permissionError,
 					});
 					ctx.messages.push({
-						role: 'tool' as const,
+						role: 'tool',
 						tool_call_id: spawnTool.id,
 						content: resultContent,
 					});
@@ -365,19 +378,21 @@ export async function interceptSpawnSubAgent(
 				});
 
 				const parentContext = context.active();
-				executeSubAgentFn(
-					spawnAgentId,
-					spawnPrompt,
-					ctx.onMessage,
-					ctx.abortSignal,
-					ctx.requestToolConfirmation,
-					ctx.isToolAutoApproved,
-					ctx.yoloMode,
-					ctx.addToAlwaysApproved,
-					ctx.requestUserQuestion,
-					spawnInstanceId,
-					ctx.spawnDepth + 1,
-					parentContext,
+				runWithAgentExecutionPolicy(ctx.executionPolicy, () =>
+					executeSubAgentFn(
+						spawnAgentId,
+						spawnPrompt,
+						ctx.onMessage,
+						ctx.abortSignal,
+						ctx.requestToolConfirmation,
+						ctx.isToolAutoApproved,
+						ctx.yoloMode,
+						ctx.addToAlwaysApproved,
+						ctx.requestUserQuestion,
+						spawnInstanceId,
+						ctx.spawnDepth + 1,
+						parentContext,
+					),
 				)
 					.then(result => {
 						runningSubAgentTracker.storeSpawnedResult({

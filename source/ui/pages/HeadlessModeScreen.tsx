@@ -603,6 +603,7 @@ export default function HeadlessModeScreen({
 			// Start conversation with tool support
 			await handleConversationWithTools({
 				userContent: messageForAI.content,
+				originalUserMessages: [prompt],
 				imageContents: [],
 				controller,
 				messages: allMessages,

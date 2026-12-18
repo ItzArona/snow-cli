@@ -11,6 +11,8 @@ import {getSystemPromptForMode} from '../prompt/systemPrompt.js';
 import {
 	withRetryGenerator,
 	parseJsonWithFix,
+	assertNonEmptyResponse,
+	Fake200EmptyResponseError,
 } from '../utils/core/retryUtils.js';
 import {
 	createIdleTimeoutGuard,
@@ -888,7 +890,7 @@ export async function* createStreamingAnthropicCompletion(
 				}
 
 				if (!response.body) {
-					throw new Error('No response body from Anthropic API');
+					throw new Fake200EmptyResponseError('Anthropic API');
 				}
 
 				let contentBuffer = '';
@@ -1064,6 +1066,13 @@ export async function* createStreamingAnthropicCompletion(
 						}
 					}
 				}
+
+				if (abortSignal?.aborted) return;
+				assertNonEmptyResponse(
+					'Anthropic API',
+					contentBuffer,
+					toolCallsBuffer.size,
+				);
 
 				if (hasToolCalls && toolCallsBuffer.size > 0) {
 					const toolCalls = Array.from(toolCallsBuffer.values());

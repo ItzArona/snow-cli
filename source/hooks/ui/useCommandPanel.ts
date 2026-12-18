@@ -50,6 +50,8 @@ export function getCommandArgOptionValue(option: CommandArgOption): string {
 // 指令参数提示：当用户输入 /cmd 后（尚未补充参数），在输入框末尾以暗色显示可用参数组合
 // key 为指令名（不含斜杠），value 为提示文本（不含前导空格）
 export const COMMAND_ARGS_HINTS: Record<string, string> = {
+	compact:
+		'[force|emergency|status|auto balanced [100] [85]|auto token|auto off]',
 	branch: '[name]',
 	resume: '[sessionId]',
 	reindex: '[-force]',
@@ -82,6 +84,14 @@ export const COMMAND_ARGS_HINTS: Record<string, string> = {
 // 指令参数可选值列表：用于 Tab 弹出参数选择面板
 // key 为指令名（不含斜杠），value 为可选参数值数组
 export const COMMAND_ARGS_OPTIONS: Record<string, CommandArgOption[]> = {
+	compact: [
+		'force',
+		'emergency',
+		'status',
+		'auto balanced 100 85',
+		'auto token',
+		'auto off',
+	],
 	codebase: ['on', 'off', 'status'],
 	'auto-format': ['on', 'off', 'status'],
 	buddy: [

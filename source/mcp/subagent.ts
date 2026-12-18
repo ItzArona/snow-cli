@@ -1,4 +1,5 @@
 import {executeSubAgentInChildProcess} from '../utils/execution/agentChildProcess.js';
+import {getAgentToolPermissionError} from '../utils/execution/agentExecutionPolicy.js';
 import {getUserSubAgents} from '../utils/config/subAgentConfig.js';
 import {subAgentSessionStore} from '../utils/execution/subAgentSessionStore.js';
 import {sessionManager} from '../utils/session/sessionManager.js';
@@ -60,6 +61,10 @@ export class SubAgentService {
 	 * inheriting its full context.
 	 */
 	async execute(options: SubAgentToolExecutionOptions): Promise<any> {
+		const permissionError = getAgentToolPermissionError(
+			`subagent-${options.agentId}`,
+		);
+		if (permissionError) throw new Error(permissionError);
 		if (options.agentId === 'agent_session_query') {
 			return this.querySessions();
 		}

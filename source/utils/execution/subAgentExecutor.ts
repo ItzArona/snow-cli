@@ -27,6 +27,14 @@ import {checkAndApproveTools, executeMcpTools} from './subAgentToolApproval.js';
 import {emitSubAgentMessage} from './subAgentTypes.js';
 import {compressionCoordinator} from '../core/compressionCoordinator.js';
 import {withAgentSpan} from '../telemetry/otel.js';
+import {
+	canAgentDelegate,
+	getChildAgentBoundary,
+	getAgentToolPermissionError,
+	runWithAgentExecutionPolicy,
+	type AgentExecutionPolicy,
+} from './agentExecutionPolicy.js';
+import {ensureAgentWorkerSystemPrompt} from '../../prompt/agentWorkerSystemPrompt.js';
 import type {
 	SubAgentExecutionContext,
 	SubAgentMessage,
@@ -73,9 +81,18 @@ export async function executeSubAgent(
 	 * user message (e.g. feedback/revision from the main flow).
 	 */
 	resumeMessages?: ChatMessage[],
+	ancestorAgentIds: readonly string[] = [],
 ): Promise<SubAgentResult> {
 	let ctx: SubAgentExecutionContext | undefined;
 	try {
+		const boundary = getChildAgentBoundary(
+			agentId,
+			spawnDepth,
+			ancestorAgentIds,
+		);
+		if (boundary.error)
+			return {success: false, result: '', error: boundary.error};
+		spawnDepth = boundary.spawnDepth;
 		// 1. Resolve agent
 		const {agent, error: resolveError} = await resolveAgent(agentId);
 		if (!agent) {
@@ -85,212 +102,254 @@ export async function executeSubAgent(
 		const sessionId =
 			sessionManager.getCurrentSession()?.id ??
 			getConversationContext()?.sessionId;
-		return await withAgentSpan(
-			{
-				agentId: agent.id ?? agentId,
-				agentName: agent.name ?? agentId,
-				instanceId,
-				sessionId,
-				conversationId: sessionId,
-				spawnDepth,
-				parentContext,
-			},
-			async () => {
-				// 2. Filter tools + inject builtin tools
-				const allTools = await collectAllMCPTools();
-				const allowedTools = filterAllowedTools(agent, allTools);
-				if (allowedTools.length === 0) {
-					return {
-						success: false,
-						result: '',
-						error: `Sub-agent "${agent.name}" has no valid tools configured`,
-					};
-				}
-				injectBuiltinTools(allowedTools, spawnDepth);
-
-				// 2.5 beforeSubAgentStart: optional prompt prepend/replace
-				let effectivePrompt = prompt;
-				try {
-					const hookResult = await unifiedHooksExecutor.executeHooks(
-						'beforeSubAgentStart',
-						{
-							agentId: agent.id ?? agentId,
-							agentName: agent.name ?? agentId,
-							prompt,
-							cwd: process.cwd(),
-							sessionId: sessionManager.getCurrentSession()?.id,
-						},
-					);
-					const interpreted = interpretHookResult(
-						'beforeSubAgentStart',
-						hookResult,
-					);
-					if (interpreted.promptOverride) {
-						effectivePrompt = interpreted.promptOverride;
-					} else if (interpreted.additionalContext) {
-						effectivePrompt = `${interpreted.additionalContext}\n\n${prompt}`;
+		const executionPolicy: AgentExecutionPolicy = {
+			agentId,
+			allowedTools: [],
+			canDelegate: canAgentDelegate(agent, spawnDepth),
+			spawnDepth,
+			ancestorAgentIds: boundary.ancestorAgentIds,
+			kind: 'subagent',
+		};
+		return await runWithAgentExecutionPolicy(executionPolicy, () =>
+			withAgentSpan(
+				{
+					agentId: agent.id ?? agentId,
+					agentName: agent.name ?? agentId,
+					instanceId,
+					sessionId,
+					conversationId: sessionId,
+					spawnDepth,
+					parentContext,
+				},
+				async () => {
+					// 2. Filter tools + inject builtin tools
+					const allTools = await collectAllMCPTools();
+					const allowedTools = filterAllowedTools(agent, allTools, spawnDepth);
+					if (allowedTools.length === 0) {
+						return {
+							success: false,
+							result: '',
+							error: `Sub-agent "${agent.name}" has no valid tools configured`,
+						};
 					}
-				} catch (error) {
-					// fail-open: keep original prompt
-					console.warn('beforeSubAgentStart hook failed:', error);
-				}
+					injectBuiltinTools(allowedTools, spawnDepth, agent);
+					executionPolicy.allowedTools = allowedTools.map(
+						tool => tool.function.name,
+					);
 
-				// 3. Build initial messages.
-				// If resuming a previous session, inherit its full conversation
-				// history and append the new feedback as a user message, instead
-				// of building a fresh context.
-				let messages: ChatMessage[];
-				if (resumeMessages && resumeMessages.length > 0) {
-					messages = [...resumeMessages];
-					messages.push({
-						role: 'user',
-						content: `[User feedback from main session]\n${effectivePrompt}`,
-					});
-				} else {
-					messages = await buildInitialMessages(
+					// 2.5 beforeSubAgentStart: optional prompt prepend/replace
+					let effectivePrompt = prompt;
+					try {
+						const hookResult = await unifiedHooksExecutor.executeHooks(
+							'beforeSubAgentStart',
+							{
+								agentId: agent.id ?? agentId,
+								agentName: agent.name ?? agentId,
+								prompt,
+								cwd: process.cwd(),
+								sessionId: sessionManager.getCurrentSession()?.id,
+							},
+						);
+						const interpreted = interpretHookResult(
+							'beforeSubAgentStart',
+							hookResult,
+						);
+						if (interpreted.promptOverride) {
+							effectivePrompt = interpreted.promptOverride;
+						} else if (interpreted.additionalContext) {
+							effectivePrompt = `${interpreted.additionalContext}\n\n${prompt}`;
+						}
+					} catch (error) {
+						// fail-open: keep original prompt
+						console.warn('beforeSubAgentStart hook failed:', error);
+					}
+
+					// 3. Build initial messages.
+					// If resuming a previous session, inherit its full conversation
+					// history and append the new feedback as a user message, instead
+					// of building a fresh context.
+					const initialMessages = await buildInitialMessages(
 						agent,
 						effectivePrompt,
 						instanceId,
 						spawnDepth,
 					);
-				}
-
-				// 4. Build execution context
-				ctx = {
-					agent,
-					instanceId,
-					messages,
-					onMessage,
-					abortSignal,
-					requestToolConfirmation,
-					isToolAutoApproved,
-					yoloMode: yoloMode ?? false,
-					addToAlwaysApproved,
-					requestUserQuestion,
-					spawnDepth,
-					sessionApprovedTools: new Set<string>(),
-					spawnedChildInstanceIds: new Set<string>(),
-					collectedInjectedMessages: [],
-					collectedTerminationInstructions: [],
-					latestTotalTokens: 0,
-					totalUsage: undefined,
-					finalResponse: '',
-				};
-
-				// 5. Main loop
-				// eslint-disable-next-line no-constant-condition
-				while (true) {
-					if (abortSignal?.aborted) {
-						emitSubAgentMessage(ctx, {type: 'done'});
-						return {
-							success: false,
-							result: ctx.finalResponse,
-							error: 'Sub-agent execution aborted',
-							conversationHistory: ctx.messages,
-						};
-					}
-
-					// Wait if the main flow (or another participant) is compressing.
-					await compressionCoordinator.waitUntilFree(ctx.instanceId);
-
-					// Inject pending user / inter-agent messages
-					injectPendingMessages(ctx);
-
-					// Resolve config + create API stream
-					const {config, model} = await resolveConfig(agent);
-					const stream = createApiStream(
-						config,
-						model,
-						ctx.messages,
-						allowedTools,
-						sessionId,
-						agent.configProfile,
-						abortSignal,
-					);
-
-					// Process stream events
-					ctx.latestTotalTokens = 0;
-					const {toolCalls, hasError, errorMessage} = await processStreamEvents(
-						ctx,
-						stream,
-						config,
-					);
-
-					if (hasError) {
-						return {
-							success: false,
-							result: ctx.finalResponse,
-							error: errorMessage,
-							conversationHistory: ctx.messages,
-						};
-					}
-
-					// Context compression
-					const compressed = await handleContextCompression(ctx, config, model);
-					if (compressed && toolCalls.length === 0) {
-						// Remove premature exit response, inject continuation
-						while (
-							ctx.messages.length > 0 &&
-							ctx.messages[ctx.messages.length - 1]?.role === 'assistant'
-						) {
-							ctx.messages.pop();
-						}
-						ctx.messages.push({
+					const workerSystemPrompt = initialMessages[0]!.content;
+					let messages: ChatMessage[];
+					if (resumeMessages && resumeMessages.length > 0) {
+						messages = ensureAgentWorkerSystemPrompt(
+							resumeMessages,
+							workerSystemPrompt,
+						);
+						messages.push({
 							role: 'user',
-							content:
-								'[System] Your context has been auto-compressed to free up space. Your task is NOT finished. Continue working based on the compressed context above. Pick up where you left off.',
+							content: `[User feedback from main session]\n${effectivePrompt}`,
 						});
-						continue;
+					} else {
+						messages = initialMessages;
 					}
 
-					// No tool calls → check spawned children / completion hooks → break
-					if (toolCalls.length === 0) {
-						if (await handleSpawnedChildren(ctx)) continue;
-						if (await handleCompletionHooks(ctx)) continue;
-						break;
+					// 4. Build execution context
+					ctx = {
+						agent,
+						instanceId,
+						messages,
+						onMessage,
+						abortSignal,
+						requestToolConfirmation,
+						isToolAutoApproved,
+						yoloMode: yoloMode ?? false,
+						addToAlwaysApproved,
+						requestUserQuestion,
+						spawnDepth,
+						executionPolicy,
+						workerSystemPrompt,
+						sessionApprovedTools: new Set<string>(),
+						spawnedChildInstanceIds: new Set<string>(),
+						collectedInjectedMessages: [],
+						collectedTerminationInstructions: [],
+						latestTotalTokens: 0,
+						totalUsage: undefined,
+						finalResponse: '',
+					};
+
+					// 5. Main loop
+					// eslint-disable-next-line no-constant-condition
+					while (true) {
+						if (abortSignal?.aborted) {
+							emitSubAgentMessage(ctx, {type: 'done'});
+							return {
+								success: false,
+								result: ctx.finalResponse,
+								error: 'Sub-agent execution aborted',
+								conversationHistory: ctx.messages,
+							};
+						}
+
+						// Wait if the main flow (or another participant) is compressing.
+						await compressionCoordinator.waitUntilFree(ctx.instanceId);
+
+						const {config, model} = await resolveConfig(agent);
+						// All execution/approval branches rejoin here after appending their results.
+						await handleContextCompression(ctx, config, model);
+						if (abortSignal?.aborted) continue;
+
+						// Inject pending user / inter-agent messages
+						injectPendingMessages(ctx);
+
+						// Create the next API stream only after the completed history is compressed.
+						const stream = createApiStream(
+							config,
+							model,
+							ctx.messages,
+							allowedTools,
+							sessionId,
+							agent.configProfile,
+							abortSignal,
+						);
+
+						// Process stream events
+						ctx.latestTotalTokens = 0;
+						const {toolCalls, hasError, errorMessage} =
+							await processStreamEvents(ctx, stream, config);
+
+						if (hasError) {
+							return {
+								success: false,
+								result: ctx.finalResponse,
+								error: errorMessage,
+								conversationHistory: ctx.messages,
+							};
+						}
+
+						// A text-only response also closes the round and may need compression.
+						if (
+							toolCalls.length === 0 &&
+							(await handleContextCompression(ctx, config, model))
+						) {
+							// Remove premature exit response, inject continuation
+							while (
+								ctx.messages.length > 0 &&
+								ctx.messages[ctx.messages.length - 1]?.role === 'assistant'
+							) {
+								ctx.messages.pop();
+							}
+							ctx.messages.push({
+								role: 'user',
+								content:
+									'[System] Your context has been auto-compressed to free up space. Your task is NOT finished. Continue working based on the compressed context above. Pick up where you left off.',
+							});
+							continue;
+						}
+
+						// No tool calls -> check spawned children / completion hooks -> break
+						if (toolCalls.length === 0) {
+							if (await handleSpawnedChildren(ctx)) continue;
+							if (await handleCompletionHooks(ctx)) continue;
+							break;
+						}
+
+						// Intercept builtin tools
+						let remaining = toolCalls.filter(toolCall => {
+							const error = getAgentToolPermissionError(
+								toolCall.function.name,
+								executionPolicy,
+							);
+							if (!error) return true;
+							const content = `Error: ${error}`;
+							ctx!.messages.push({
+								role: 'tool',
+								tool_call_id: toolCall.id,
+								content,
+							});
+							emitSubAgentMessage(ctx!, {
+								type: 'tool_result',
+								tool_call_id: toolCall.id,
+								tool_name: toolCall.function.name,
+								content,
+							});
+							return false;
+						});
+						remaining = (await interceptSendMessage(ctx, remaining))
+							.remainingToolCalls;
+						remaining = (await interceptQueryStatus(ctx, remaining))
+							.remainingToolCalls;
+						remaining = (
+							await interceptSpawnSubAgent(ctx, remaining, executeSubAgent)
+						).remainingToolCalls;
+						remaining = (await interceptAskUser(ctx, remaining))
+							.remainingToolCalls;
+						if (remaining.length === 0) continue;
+
+						// Approve + execute MCP tools
+						const approval = await checkAndApproveTools(ctx, remaining);
+						if (approval.shouldContinue) continue;
+
+						const execResult = await executeMcpTools(
+							ctx,
+							approval.approvedToolCalls,
+						);
+						if (execResult.aborted && execResult.abortResult) {
+							return execResult.abortResult;
+						}
 					}
 
-					// Intercept builtin tools
-					let remaining = toolCalls;
-					remaining = (await interceptSendMessage(ctx, remaining))
-						.remainingToolCalls;
-					remaining = (await interceptQueryStatus(ctx, remaining))
-						.remainingToolCalls;
-					remaining = (
-						await interceptSpawnSubAgent(ctx, remaining, executeSubAgent)
-					).remainingToolCalls;
-					remaining = (await interceptAskUser(ctx, remaining))
-						.remainingToolCalls;
-					if (remaining.length === 0) continue;
-
-					// Approve + execute MCP tools
-					const approval = await checkAndApproveTools(ctx, remaining);
-					if (approval.shouldContinue) continue;
-
-					const execResult = await executeMcpTools(
-						ctx,
-						approval.approvedToolCalls,
-					);
-					if (execResult.aborted && execResult.abortResult) {
-						return execResult.abortResult;
-					}
-				}
-
-				return {
-					success: true,
-					result: ctx.finalResponse,
-					usage: ctx.totalUsage,
-					injectedUserMessages:
-						ctx.collectedInjectedMessages.length > 0
-							? ctx.collectedInjectedMessages
-							: undefined,
-					terminationInstructions:
-						ctx.collectedTerminationInstructions.length > 0
-							? ctx.collectedTerminationInstructions
-							: undefined,
-					conversationHistory: ctx.messages,
-				};
-			},
+					return {
+						success: true,
+						result: ctx.finalResponse,
+						usage: ctx.totalUsage,
+						injectedUserMessages:
+							ctx.collectedInjectedMessages.length > 0
+								? ctx.collectedInjectedMessages
+								: undefined,
+						terminationInstructions:
+							ctx.collectedTerminationInstructions.length > 0
+								? ctx.collectedTerminationInstructions
+								: undefined,
+						conversationHistory: ctx.messages,
+					};
+				},
+			),
 		);
 	} catch (error) {
 		return {

@@ -1,6 +1,10 @@
 import type {CompressionStatus} from '../../ui/components/compression/CompressionStatus.js';
-import {executeContextCompression} from '../../hooks/conversation/useCommandHandler.js';
+import {
+	executeContextCompression,
+	type ContextCompressionOptions,
+} from './contextCompressionService.js';
 import {withCompactSpan} from '../telemetry/otel.js';
+import {isSessionTurnLimitError} from './compactRecovery.js';
 
 const COMPRESSION_MAX_RETRIES = 3;
 const COMPRESSION_RETRY_BASE_DELAY = 1000;
@@ -25,7 +29,14 @@ export function shouldAutoCompress(
 export async function performAutoCompression(
 	sessionId?: string,
 	onStatusUpdate?: (status: CompressionStatus | null) => void,
+	options: ContextCompressionOptions = {},
 ) {
+	if (options.mode && options.mode !== 'normal')
+		return executeContextCompression(
+			sessionId,
+			status => onStatusUpdate?.(status),
+			options,
+		);
 	return withCompactSpan(
 		{
 			name: 'snow.cli.compact',
@@ -39,17 +50,21 @@ export async function performAutoCompression(
 				try {
 					let failedInAttempt = false;
 
-					const result = await executeContextCompression(sessionId, status => {
-						if (status.step === 'failed') {
-							failedInAttempt = true;
-							lastError = status.message || 'Unknown error';
-							// Don't forward failed status to UI during retries;
-							// retry logic below will show 'retrying' or final 'failed' instead.
-							return;
-						}
+					const result = await executeContextCompression(
+						sessionId,
+						status => {
+							if (status.step === 'failed') {
+								failedInAttempt = true;
+								lastError = status.message || 'Unknown error';
+								// Don't forward failed status to UI during retries;
+								// retry logic below will show 'retrying' or final 'failed' instead.
+								return;
+							}
 
-						onStatusUpdate?.(status);
-					});
+							onStatusUpdate?.(status);
+						},
+						options,
+					);
 
 					if (result && (result as {hookFailed?: boolean}).hookFailed) {
 						return result;
@@ -63,6 +78,8 @@ export async function performAutoCompression(
 					if (!failedInAttempt) {
 						return null;
 					}
+
+					if (isSessionTurnLimitError(lastError)) break;
 
 					// Failed – retry if attempts remain
 					if (attempt < COMPRESSION_MAX_RETRIES) {
@@ -80,6 +97,7 @@ export async function performAutoCompression(
 					}
 				} catch (error) {
 					lastError = error instanceof Error ? error.message : 'Unknown error';
+					if (isSessionTurnLimitError(error)) break;
 
 					if (attempt < COMPRESSION_MAX_RETRIES) {
 						const retryDelay =

@@ -790,7 +790,7 @@ export const mcpTools = [
 	{
 		name: 'terminal-execute',
 		description:
-			'Execute terminal commands like npm, git, build scripts, etc. **REMOTE SSH SUPPORT**: When workingDirectory is a remote SSH path (ssh://...), commands are automatically executed on the remote server via SSH - DO NOT wrap commands with "ssh user@host" yourself, just provide the raw command (e.g., "cat /etc/os-release" instead of "ssh root@host cat /etc/os-release"). BEST PRACTICE: For file modifications, prefer filesystem-edit/filesystem-create tools first. Primary use cases: (1) Running build/test/lint scripts, (2) Version control operations, (3) Package management, (4) System utilities. ALWAYS also fill the `explanation` field so the user can understand what the command is going to do before it runs.',
+			'Execute terminal commands like npm, git, build scripts, etc. Put scratch scripts, temporary downloads and disposable output in .snow/temp/ under the active project or assigned worktree, not in system temp or drive roots. **REMOTE SSH SUPPORT**: When workingDirectory is a remote SSH path (ssh://...), commands are automatically executed on the remote server via SSH - DO NOT wrap commands with "ssh user@host" yourself, just provide the raw command (e.g., "cat /etc/os-release" instead of "ssh root@host cat /etc/os-release"). BEST PRACTICE: For file modifications, prefer filesystem-edit/filesystem-create tools first. Primary use cases: (1) Running build/test/lint scripts, (2) Version control operations, (3) Package management, (4) System utilities. ALWAYS also fill the `explanation` field so the user can understand what the command is going to do before it runs.',
 		inputSchema: {
 			type: 'object',
 			properties: {

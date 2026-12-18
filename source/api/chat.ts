@@ -9,6 +9,8 @@ import {getSystemPromptForMode} from '../prompt/systemPrompt.js';
 import {
 	withRetryGenerator,
 	parseJsonWithFix,
+	assertNonEmptyResponse,
+	Fake200EmptyResponseError,
 } from '../utils/core/retryUtils.js';
 import {
 	createIdleTimeoutGuard,
@@ -712,7 +714,7 @@ export async function* createStreamingChatCompletion(
 				}
 
 				if (!response.body) {
-					throw new Error('No response body from OpenAI API');
+					throw new Fake200EmptyResponseError('OpenAI API');
 				}
 
 				let contentBuffer = '';
@@ -833,6 +835,13 @@ export async function* createStreamingChatCompletion(
 						continue;
 					}
 				}
+
+				if (abortSignal?.aborted) return;
+				assertNonEmptyResponse(
+					'OpenAI API',
+					contentBuffer,
+					Object.keys(toolCallsBuffer).length,
+				);
 
 				// If there are tool calls, yield them
 				if (hasToolCalls) {

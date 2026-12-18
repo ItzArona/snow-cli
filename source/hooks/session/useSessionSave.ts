@@ -50,8 +50,10 @@ export function useSessionSave() {
 			const timestamp = Date.now();
 			const messageId = generateMessageId(message, timestamp);
 
-			if (savedMessagesRef.current.has(messageId)) {
-				return; // Already saved
+			// Equal-length user turns in one time window may be opposite instructions.
+			// SessionManager compares their actual text and provenance instead.
+			if (message.role !== 'user' && savedMessagesRef.current.has(messageId)) {
+				return;
 			}
 
 			const sessionMessage: SessionChatMessage = {

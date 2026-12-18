@@ -8,6 +8,33 @@
 
 import {logger} from './logger.js';
 
+export class Fake200EmptyResponseError extends Error {
+	override name = 'Fake200EmptyResponseError';
+
+	constructor(provider: string) {
+		super(
+			`[API_ERROR] [RETRIABLE] FAKE 200 EMPTY RESPONSE: ${provider} returned no assistant content or tool calls.`,
+		);
+	}
+}
+
+export function isEmptyResponseError(error: Error): boolean {
+	return (
+		error.name === 'Fake200EmptyResponseError' ||
+		error.message.toUpperCase().includes('FAKE 200 EMPTY RESPONSE')
+	);
+}
+
+export function assertNonEmptyResponse(
+	provider: string,
+	content: string,
+	toolCallCount: number,
+): void {
+	if (!content.trim() && toolCallCount === 0) {
+		throw new Fake200EmptyResponseError(provider);
+	}
+}
+
 export interface RetryOptions {
 	maxRetries?: number; // 最大重试次数，默认5次
 	baseDelay?: number; // 基础延迟时间(ms)，默认3000ms
@@ -124,13 +151,14 @@ export function createOverloadedApiError(
  * 判断错误是否可重试
  */
 function isRetriableError(error: Error): boolean {
+	if (/\bsession_turn_limit_exceeded\b/i.test(error.message)) return false;
 	// Overloaded 现在也会触发重试
 	if (isOverloadedError(error)) {
 		return true;
 	}
 
 	// 优先通过错误名称判定,降低对 message 内容的依赖
-	if (error.name === 'StreamIdleTimeoutError') {
+	if (error.name === 'StreamIdleTimeoutError' || isEmptyResponseError(error)) {
 		return true;
 	}
 
@@ -272,9 +300,9 @@ export async function* withRetryGenerator<T>(
 
 	let lastError: Error | null = null;
 	let attempt = 0;
-	let hasYielded = false; // 标记是否已经产生过数据
 
 	while (attempt <= maxRetries) {
+		let hasYielded = false; // Track output per attempt, not across retries.
 		// 检查是否已中断
 		if (abortSignal?.aborted) {
 			throw new Error('Request aborted');
@@ -307,7 +335,12 @@ export async function* withRetryGenerator<T>(
 					lastError.message,
 				);
 
-			if (hasYielded && !isStreamInterruption) {
+			// Empty responses may have emitted reasoning/whitespace, but no executable tools.
+			if (
+				hasYielded &&
+				!isStreamInterruption &&
+				!isEmptyResponseError(lastError)
+			) {
 				throw lastError;
 			}
 

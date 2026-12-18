@@ -20,6 +20,16 @@ import {
 import {processStreamRound} from './core/streamProcessor.js';
 import {handleToolCallRound} from './core/toolCallRoundHandler.js';
 import {handleOnStopHooks} from './core/onStopHookHandler.js';
+import {handleAutoCompression} from './core/autoCompressHandler.js';
+import {
+	getAutoCompressionPolicy,
+	getConversationModelTurns,
+} from '../../utils/core/autoCompressionPolicy.js';
+import {isSessionTurnLimitError} from '../../utils/core/compactRecovery.js';
+import {executeContextCompression} from '../../utils/core/contextCompressionService.js';
+import {compressionCoordinator} from '../../utils/core/compressionCoordinator.js';
+import {withLeadConversation} from '../../utils/core/conversationRuntime.js';
+import type {StreamRoundResult} from './core/conversationTypes.js';
 import type {
 	BuddyProgressEvent,
 	ConversationHandlerOptions,
@@ -63,7 +73,7 @@ export async function handleConversationWithTools(
 			vulnerabilityHuntingMode: options.vulnerabilityHuntingMode,
 			teamMode: options.teamMode,
 		},
-		() => runConversationWithTools(options),
+		() => withLeadConversation(() => runConversationWithTools(options)),
 	);
 }
 
@@ -119,6 +129,7 @@ async function runConversationWithTools(
 	await appendUserMessageAndSyncContext({
 		conversationMessages,
 		userContent,
+		originalUserMessages: options.originalUserMessages,
 		editorContext,
 		imageContents,
 		saveMessage,
@@ -147,6 +158,20 @@ async function runConversationWithTools(
 
 	let accumulatedUsage: ConversationUsage | null = null;
 	const sessionApprovedTools = new Set<string>();
+	let turnLimitRecoveryAttempted = false;
+	let skipAutoCompressionOnce = false;
+	const replaceConversationHistory = () => {
+		const system = conversationMessages.filter(
+			message => message.role === 'system',
+		);
+		conversationMessages.length = 0;
+		conversationMessages.push(
+			...system,
+			...(sessionManager
+				.getCurrentSession()
+				?.messages.filter(message => !message.subAgentInternal) ?? []),
+		);
+	};
 
 	try {
 		while (true) {
@@ -168,20 +193,91 @@ async function runConversationWithTools(
 				break;
 			}
 
-			const streamResult = await processStreamRound({
-				config,
-				model,
-				conversationMessages,
-				activeTools,
-				controller,
-				encoder: encoderManager,
-				setStreamTokenCount,
-				setMessages,
-				setIsReasoning,
-				setRetryStatus,
-				setContextUsage,
-				options: runtimeOptions,
-			});
+			// Check every request, including onStop/Goal continuations without tools.
+			if (!skipAutoCompressionOnce) {
+				const system = conversationMessages.filter(
+					message => message.role === 'system',
+				);
+				const compression = await handleAutoCompression({
+					...options,
+					freeEncoder,
+					systemMessages: system,
+					setContextUsage: usage => setContextUsage(usage),
+				});
+				if (compression.hookFailed) break;
+				if (compression.compressed && compression.updatedConversationMessages) {
+					conversationMessages.length = 0;
+					conversationMessages.push(...compression.updatedConversationMessages);
+				}
+			}
+			skipAutoCompressionOnce = false;
+			const requestSession = sessionManager.getCurrentSession();
+			const turnsBeforeRequest = getConversationModelTurns(requestSession);
+			let streamResult: StreamRoundResult;
+			try {
+				streamResult = await processStreamRound({
+					config,
+					model,
+					conversationMessages,
+					activeTools,
+					controller,
+					encoder: encoderManager,
+					setStreamTokenCount,
+					setMessages,
+					setIsReasoning,
+					setRetryStatus,
+					setContextUsage,
+					options: runtimeOptions,
+				});
+			} catch (error) {
+				const policy = getAutoCompressionPolicy(getSnowConfig());
+				if (
+					!isSessionTurnLimitError(error) ||
+					!policy.enabled ||
+					policy.mode !== 'balanced' ||
+					turnLimitRecoveryAttempted ||
+					controller.signal.aborted
+				)
+					throw error;
+				turnLimitRecoveryAttempted = true;
+				options.setIsAutoCompressing?.(true);
+				await compressionCoordinator.acquireLock('main');
+				try {
+					const before = sessionManager.getCurrentSession();
+					const recovered = await executeContextCompression(
+						before?.id,
+						status => options.onCompressionStatus?.(status),
+						{mode: 'emergency', requireTurnReduction: true},
+					);
+					if (
+						!recovered ||
+						(recovered as any).hookFailed ||
+						sessionManager.getCurrentSession()?.id === before?.id
+					)
+						throw error;
+					options.clearSavedMessages?.();
+					setMessages(recovered.uiMessages);
+					options.setRemountKey?.(value => value + 1);
+					options.setSnapshotFileCount?.(new Map());
+					setContextUsage(recovered.usage);
+					replaceConversationHistory();
+					options.onCompressionStatus?.(null);
+					setRetryStatus?.(null);
+					skipAutoCompressionOnce = true;
+				} finally {
+					compressionCoordinator.releaseLock('main');
+					options.setIsAutoCompressing?.(false);
+				}
+				// Retry only the rejected model request, never previously executed tools.
+				continue;
+			}
+			if (
+				requestSession &&
+				sessionManager.getCurrentSession()?.id === requestSession.id
+			) {
+				requestSession.modelTurnCount = turnsBeforeRequest + 1;
+				await sessionManager.saveSession(requestSession);
+			}
 
 			setStreamTokenCount(0);
 			accumulatedUsage = mergeUsage(accumulatedUsage, streamResult.roundUsage);
@@ -262,7 +358,7 @@ async function runConversationWithTools(
 					reasoning_content: streamResult.receivedReasoningContent,
 				};
 				conversationMessages.push(assistantMessage);
-				saveMessage(assistantMessage).catch(error => {
+				await saveMessage(assistantMessage).catch(error => {
 					console.error('Failed to save assistant message:', error);
 				});
 			}

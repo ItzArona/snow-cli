@@ -1,5 +1,6 @@
 import type {ConfirmationResult} from '../../ui/components/tools/ToolConfirmation.js';
 import type {ChatMessage} from '../../api/chat.js';
+import type {AgentExecutionPolicy} from './agentExecutionPolicy.js';
 
 export type {ChatMessage};
 
@@ -75,6 +76,8 @@ export interface SubAgentExecutionContext {
 	addToAlwaysApproved?: AddToAlwaysApprovedCallback;
 	requestUserQuestion?: UserQuestionCallback;
 	spawnDepth: number;
+	executionPolicy: AgentExecutionPolicy;
+	workerSystemPrompt: string;
 	sessionApprovedTools: Set<string>;
 	spawnedChildInstanceIds: Set<string>;
 	collectedInjectedMessages: string[];

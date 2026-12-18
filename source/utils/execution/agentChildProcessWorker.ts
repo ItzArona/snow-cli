@@ -221,6 +221,7 @@ async function runSubAgentPayload(
 			payload.spawnDepth,
 			undefined,
 			payload.resumeMessages,
+			payload.ancestorAgentIds,
 		);
 	} finally {
 		if (payload.instanceId) {
@@ -331,6 +332,8 @@ async function runTeammatePayload(
 			requestUserQuestion: async (question, options, multiSelect) =>
 				await requestParent('userQuestion', {question, options, multiSelect}),
 			requirePlanApproval: payload.requirePlanApproval,
+			isPlanApproved: async () =>
+				(await requestParent('isPlanApproved', {})) === true,
 			instanceId: payload.instanceId,
 		},
 	);

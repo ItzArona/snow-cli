@@ -20,6 +20,11 @@ export interface ToolCall {
 export interface ChatMessage {
 	role: 'system' | 'user' | 'assistant' | 'tool';
 	content: string;
+	// Local history metadata, not additional provider message fields.
+	originalContent?: string;
+	originalUserMessages?: string[]; // Separate submissions within one batched turn.
+	userMessageSource?: 'input' | 'generated' | 'compact';
+	imageContextCompressed?: boolean;
 	messageStatus?: 'pending' | 'success' | 'error';
 	tool_call_id?: string;
 	tool_calls?: ToolCall[];

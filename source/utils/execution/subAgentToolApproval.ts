@@ -1,4 +1,8 @@
 import {executeMCPTool} from './mcpToolsManager.js';
+import {
+	getAgentToolPermissionError,
+	runWithAgentExecutionPolicy,
+} from './agentExecutionPolicy.js';
 import {unifiedHooksExecutor} from './unifiedHooksExecutor.js';
 import {interpretHookResult} from './hookResultInterpreter.js';
 import {checkYoloPermission} from './yoloPermissionChecker.js';
@@ -40,6 +44,21 @@ export async function checkAndApproveTools(
 
 	for (const toolCall of toolCalls) {
 		const toolName = toolCall.function.name;
+		const permissionError = getAgentToolPermissionError(
+			toolName,
+			ctx.executionPolicy,
+		);
+		if (permissionError) {
+			const content = `Error: ${permissionError}`;
+			ctx.messages.push({role: 'tool', tool_call_id: toolCall.id, content});
+			emitSubAgentMessage(ctx, {
+				type: 'tool_result',
+				tool_call_id: toolCall.id,
+				tool_name: toolName,
+				content,
+			});
+			continue;
+		}
 		let args: any;
 		try {
 			args = JSON.parse(toolCall.function.arguments);
@@ -178,7 +197,11 @@ export async function checkAndApproveTools(
 		}
 	}
 
-	return {approvedToolCalls, shouldContinue: false, aborted: false};
+	return {
+		approvedToolCalls,
+		shouldContinue: approvedToolCalls.length === 0,
+		aborted: false,
+	};
 }
 
 export async function executeMcpTools(
@@ -203,6 +226,11 @@ export async function executeMcpTools(
 		let args: any = {};
 		let telemetry: ReturnType<typeof startToolSpan> | undefined;
 		try {
+			const permissionError = getAgentToolPermissionError(
+				toolCall.function.name,
+				ctx.executionPolicy,
+			);
+			if (permissionError) throw new Error(permissionError);
 			args = JSON.parse(toolCall.function.arguments);
 
 			// Execute beforeToolCall hook
@@ -253,9 +281,12 @@ export async function executeMcpTools(
 				args,
 				telemetry.metricAttributes,
 			);
-
-			const result = await withActiveTelemetrySpan(telemetry.span, () =>
-				executeMCPTool(toolCall.function.name, args, ctx.abortSignal),
+			const result = await runWithAgentExecutionPolicy(
+				ctx.executionPolicy,
+				() =>
+					withActiveTelemetrySpan(telemetry!.span, () =>
+						executeMCPTool(toolCall.function.name, args, ctx.abortSignal),
+					),
 			);
 
 			let contentSource: unknown = result;

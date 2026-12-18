@@ -9,6 +9,8 @@ import {getSystemPromptForMode} from '../prompt/systemPrompt.js';
 import {
 	withRetryGenerator,
 	parseJsonWithFix,
+	assertNonEmptyResponse,
+	Fake200EmptyResponseError,
 } from '../utils/core/retryUtils.js';
 import {
 	createIdleTimeoutGuard,
@@ -25,6 +27,7 @@ import {saveUsageToFile} from '../utils/core/usageLogger.js';
 import {getVersionHeader} from '../utils/core/version.js';
 import {resolveApiEndpoint} from './endpointResolver.js';
 import {streamResponsesWebSocket} from './responsesWebSocket.js';
+import {cleanToolCallPairs} from '../utils/core/toolCallPairs.js';
 import {
 	endChatSpan,
 	recordChatContent,
@@ -228,8 +231,11 @@ function convertToResponseInput(
 	const customSystemPrompts = customSystemPromptOverride;
 	const explicitSystemPrompts: string[] = [];
 	const result: any[] = [];
+	const requestMessages = messages.filter(msg => msg && !msg.subAgentInternal);
+	// Repair only the request copy; persisted history and in-flight tool lists stay unchanged.
+	cleanToolCallPairs(requestMessages);
 
-	for (const msg of messages) {
+	for (const msg of requestMessages) {
 		if (!msg) continue;
 
 		// system 消息应进入 Responses API instructions；否则 includeBuiltinSystemPrompt=false
@@ -764,6 +770,11 @@ function* finalizeResponsesStream(
 	options: ResponseOptions,
 	telemetry: ReturnType<typeof startChatSpan>,
 ): Generator<ResponseStreamChunk, void, unknown> {
+	assertNonEmptyResponse(
+		'OpenAI Responses API',
+		state.contentBuffer,
+		Object.keys(state.toolCallsBuffer).length,
+	);
 	if (state.hasToolCalls) {
 		yield {
 			type: 'tool_calls',
@@ -977,6 +988,7 @@ export async function* createStreamingResponse(
 						}
 					}
 
+					if (abortSignal?.aborted) return;
 					yield* finalizeResponsesStream(wsEventState, options, telemetry);
 					return;
 				}
@@ -1016,7 +1028,7 @@ export async function* createStreamingResponse(
 				}
 
 				if (!response.body) {
-					throw new Error('No response body from OpenAI Responses API');
+					throw new Fake200EmptyResponseError('OpenAI Responses API');
 				}
 
 				const eventState = createResponsesEventState();
@@ -1038,6 +1050,7 @@ export async function* createStreamingResponse(
 					}
 				}
 
+				if (abortSignal?.aborted) return;
 				// 统一产出工具调用、推理内容、用量与完成信号
 				yield* finalizeResponsesStream(eventState, options, telemetry);
 			},
