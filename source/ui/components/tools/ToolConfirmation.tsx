@@ -1,8 +1,14 @@
-import React, {useState, useMemo, useEffect} from 'react';
+import React, {useState, useMemo, useEffect, useRef} from 'react';
 import {Box, Text, useInput, useStdout} from 'ink';
 import TextInput from 'ink-text-input';
 import SelectInput from 'ink-select-input';
 import {isSensitiveCommand} from '../../../utils/execution/sensitiveCommandManager.js';
+import {
+	evaluateSensitiveCommandGate,
+	isSensitiveDecisionAutoApplied,
+	isSensitiveDecisionDenyEscalated,
+	type SensitiveCommandGateResult,
+} from '../../../utils/execution/sensitiveCommandDecision.js';
 import {useTheme} from '../../contexts/ThemeContext.js';
 import {useI18n} from '../../../i18n/index.js';
 import {vscodeConnection} from '../../../utils/ui/vscodeConnection.js';
@@ -12,7 +18,13 @@ import {
 	extractHookProvidedConfirmation,
 } from '../../../utils/execution/hookResultInterpreter.js';
 import type {HookErrorDetails} from '../../../utils/execution/hookResultInterpreter.js';
-import fs from 'fs';
+import {
+	collectDiffPreviewEntries,
+	readOriginalFile,
+} from '../../../utils/ui/diffPreview.js';
+import {logger} from '../../../utils/core/logger.js';
+
+const log = logger.child('ui:components');
 
 export type ConfirmationResult =
 	| 'approve'
@@ -162,12 +174,94 @@ export default function ToolConfirmation({
 			if (command && typeof command === 'string') {
 				return isSensitiveCommand(command);
 			}
-		} catch {
-			// Ignore parse errors
+		} catch (e) {
+			log.debug('Failed to parse tool arguments for sensitive command check', {
+				toolName,
+				error: e instanceof Error ? e.message : String(e),
+			});
 		}
 
 		return {isSensitive: false};
 	}, [toolName, toolArguments]);
+
+	// 决策模型辅助判定所需的输入（命令文本 + AI 写的说明）。
+	const sensitiveGateInput = useMemo(() => {
+		if (toolName !== 'terminal-execute' || !toolArguments) {
+			return null;
+		}
+
+		try {
+			const parsed = JSON.parse(toolArguments);
+			const command = parsed.command;
+			if (typeof command !== 'string' || !command.trim()) {
+				return null;
+			}
+			const description =
+				typeof parsed.description === 'string' ? parsed.description : '';
+			return {command, description};
+		} catch {
+			return null;
+		}
+	}, [toolName, toolArguments]);
+
+	// 决策模型辅助的判定结果；辅助未启用 / 未命中规则 / 请求失败时为 none，
+	// 此时保持原有的普通确认提示。
+	const [sensitiveDecision, setSensitiveDecision] =
+		useState<SensitiveCommandGateResult>({kind: 'none'});
+	const sensitiveDecisionHandledRef = useRef(false);
+
+	useEffect(() => {
+		if (!sensitiveCommandCheck.isSensitive || !sensitiveGateInput) {
+			setSensitiveDecision({kind: 'none'});
+			return;
+		}
+
+		let cancelled = false;
+		void evaluateSensitiveCommandGate(sensitiveGateInput.command, {
+			description: sensitiveGateInput.description,
+		}).then(result => {
+			if (!cancelled) {
+				setSensitiveDecision(result);
+			}
+		});
+
+		return () => {
+			cancelled = true;
+		};
+	}, [sensitiveCommandCheck.isSensitive, sensitiveGateInput]);
+
+	// 托管模式：判定直接生效（允许则放行、拒绝则拒绝），无需再弹确认。
+	// 开启「拒绝时仍让我确认」时，托管拒绝不直接生效，保留确认提示交由用户复核。
+	useEffect(() => {
+		if (!isSensitiveDecisionAutoApplied(sensitiveDecision) || hasSelected) {
+			return;
+		}
+		if (sensitiveDecision.kind !== 'decision') {
+			return;
+		}
+		if (sensitiveDecisionHandledRef.current) {
+			return;
+		}
+
+		sensitiveDecisionHandledRef.current = true;
+		setHasSelected(true);
+		if (sensitiveDecision.decision.allow) {
+			onConfirm('approve');
+			return;
+		}
+		// 托管拒绝只否决这一条命令：以带理由的拒绝回复回传，理由会显示在会话里
+		// 并作为工具结果交给 AI，让它换一种做法继续，而不是结束整个会话。
+		const {decision, modelName} = sensitiveDecision;
+		const reasonText =
+			t.toolConfirmation.decisionReasons[decision.reason] ?? decision.reason;
+		onConfirm({
+			type: 'reject_with_reply',
+			reason: t.toolConfirmation.decisionDeniedReply
+				.replace('{model}', modelName)
+				.replace('{reason}', reasonText)
+				.replace('{confidence}', String(Math.round(decision.confidence * 100))),
+		});
+	}, [sensitiveDecision, hasSelected, onConfirm, t]);
 
 	// Parse and format tool arguments for display (single tool)
 	const formattedArgs = useMemo(() => {
@@ -381,14 +475,10 @@ export default function ToolConfirmation({
 			label: string;
 		};
 
-		const readOriginal = (filePath: string): string | null => {
-			try {
-				if (!filePath || !fs.existsSync(filePath)) return null;
-				return fs.readFileSync(filePath, 'utf-8');
-			} catch {
-				return null;
-			}
-		};
+		// Share the reader used by the terminal preview path so both produce the
+		// same diff for the same file.
+		const readOriginal = (filePath: string): string | null =>
+			readOriginalFile(filePath);
 
 		const collectHashlineEntries = (
 			filePath: string,
@@ -502,8 +592,24 @@ export default function ToolConfirmation({
 						});
 					}
 				}
-			} catch {
-				// Ignore parse errors
+
+				// Handle filesystem-copy (copy/cut of a line-range segment).
+				// Reuse the shared preview algorithm so the VSCode review panel
+				// matches the terminal DiffViewer and the executed result.
+				if (name === 'filesystem-copy' && parsed.filePath) {
+					for (const entry of collectDiffPreviewEntries(name, args)) {
+						entries.push({
+							filePath: entry.filePath,
+							originalContent: entry.oldContent,
+							newContent: entry.newContent,
+							label: parsed.mode === 'cut' ? 'Cut' : 'Copy',
+						});
+					}
+				}
+			} catch (e) {
+				log.debug('Failed to parse tool arguments for diff preview', {
+					error: e instanceof Error ? e.message : String(e),
+				});
 			}
 			return entries;
 		};
@@ -699,12 +805,31 @@ export default function ToolConfirmation({
 		}
 	});
 
+	// 托管拒绝转人工复核时，记录用户的复核选择，便于评估决策模型的误判率。
+	const logDenyEscalatedReview = (choice: string) => {
+		if (
+			sensitiveDecision.kind !== 'decision' ||
+			!isSensitiveDecisionDenyEscalated(sensitiveDecision)
+		) {
+			return;
+		}
+		log.info('Sensitive command delegated deny reviewed by user', {
+			choice,
+			pattern: sensitiveCommandCheck.matchedCommand?.pattern,
+			modelName: sensitiveDecision.modelName,
+			reason: sensitiveDecision.decision.reason,
+			confidence: sensitiveDecision.decision.confidence,
+			command: sensitiveGateInput?.command.slice(0, 200),
+		});
+	};
+
 	const handleSelect = (item: {label: string; value: string}) => {
 		if (!hasSelected) {
 			if (item.value === 'reject_with_reply') {
 				setShowRejectInput(true);
 			} else {
 				setHasSelected(true);
+				logDenyEscalatedReview(item.value);
 				onConfirm(item.value as ConfirmationResult);
 			}
 		}
@@ -713,6 +838,7 @@ export default function ToolConfirmation({
 	const handleRejectReasonSubmit = () => {
 		if (!hasSelected && rejectReason.trim()) {
 			setHasSelected(true);
+			logDenyEscalatedReview('reject_with_reply');
 			onConfirm({type: 'reject_with_reply', reason: rejectReason.trim()});
 		}
 	};
@@ -721,12 +847,11 @@ export default function ToolConfirmation({
 		<Box
 			flexDirection="column"
 			marginX={1}
-			marginY={1}
 			borderStyle={'round'}
 			borderColor={theme.colors.warning}
 			paddingX={1}
 		>
-			<Box marginBottom={1}>
+			<Box>
 				<Text bold color={theme.colors.warning}>
 					{t.toolConfirmation.header}
 				</Text>
@@ -735,7 +860,7 @@ export default function ToolConfirmation({
 			{/* Display single tool */}
 			{!formattedAllTools ? (
 				<>
-					<Box marginBottom={1}>
+					<Box>
 						<Text>
 							{t.toolConfirmation.tool}{' '}
 							<Text bold color={theme.colors.menuInfo}>
@@ -746,8 +871,8 @@ export default function ToolConfirmation({
 
 					{/* Display sensitive command warning */}
 					{sensitiveCommandCheck.isSensitive ? (
-						<Box flexDirection="column" marginBottom={1}>
-							<Box marginBottom={1}>
+						<Box flexDirection="column">
+							<Box>
 								<Text bold color={theme.colors.error}>
 									{t.toolConfirmation.sensitiveCommandDetected}
 								</Text>
@@ -762,7 +887,7 @@ export default function ToolConfirmation({
 								</Box>
 							</Box>
 
-							<Box marginTop={1} paddingX={1} paddingY={0}>
+							<Box paddingX={1} paddingY={0}>
 								<Text color={theme.colors.warning} italic>
 									{t.toolConfirmation.requiresConfirmation}
 								</Text>
@@ -770,9 +895,56 @@ export default function ToolConfirmation({
 						</Box>
 					) : null}
 
+					{/* 决策模型辅助的判定：仅当辅助启用并成功判定时展示 */}
+					{sensitiveDecision.kind === 'decision' ? (
+						<Box flexDirection="column">
+							<Text dimColor>{t.toolConfirmation.decisionLabel}</Text>
+							<Box paddingLeft={2} flexDirection="column">
+								<Text
+									bold
+									color={
+										sensitiveDecision.decision.allow
+											? theme.colors.success
+											: theme.colors.warning
+									}
+								>
+									{sensitiveDecision.decision.allow
+										? t.toolConfirmation.decisionAllow
+										: t.toolConfirmation.decisionConfirm}
+									{sensitiveDecision.decision.confidence > 0
+										? ` (${Math.round(
+												sensitiveDecision.decision.confidence * 100,
+										  )}%)`
+										: ''}
+								</Text>
+								<Text color={theme.colors.menuSecondary} dimColor>
+									{t.toolConfirmation.decisionReason}:{' '}
+									{t.toolConfirmation.decisionReasons[
+										sensitiveDecision.decision.reason
+									] ?? sensitiveDecision.decision.reason}
+								</Text>
+								<Text color={theme.colors.menuSecondary} dimColor>
+									{t.toolConfirmation.decisionModel.replace(
+										'{name}',
+										sensitiveDecision.modelName,
+									)}
+								</Text>
+								{isSensitiveDecisionDenyEscalated(sensitiveDecision) ? (
+									<Text color={theme.colors.warning} bold>
+										{t.toolConfirmation.decisionDenyEscalated}
+									</Text>
+								) : sensitiveDecision.delegate ? (
+									<Text color={theme.colors.menuSecondary} dimColor>
+										{t.toolConfirmation.decisionDelegated}
+									</Text>
+								) : null}
+							</Box>
+						</Box>
+					) : null}
+
 					{/* Display tool arguments in tree format */}
 					{toolName !== 'terminal-execute' && formattedArgs?.length ? (
-						<Box flexDirection="column" marginBottom={1}>
+						<Box flexDirection="column">
 							<Text dimColor>{t.toolConfirmation.arguments}</Text>
 							{formattedArgs.map((arg, index) => (
 								<Box key={index} flexDirection="column">
@@ -787,7 +959,7 @@ export default function ToolConfirmation({
 
 					{/* terminal-execute: 命令解释（AI 说明这条命令要做什么） */}
 					{toolName === 'terminal-execute' && commandExplanation ? (
-						<Box flexDirection="column" marginBottom={1}>
+						<Box flexDirection="column">
 							<Text dimColor>{t.toolConfirmation.commandExplanation}</Text>
 							<Box paddingLeft={2}>
 								<Text color="white">{commandExplanation}</Text>
@@ -797,7 +969,7 @@ export default function ToolConfirmation({
 
 					{/* terminal-execute: 命令翻阅窗口（固定高度，Tab 循环翻页） */}
 					{toolName === 'terminal-execute' && commandPager ? (
-						<Box flexDirection="column" marginBottom={1}>
+						<Box flexDirection="column">
 							<Text dimColor>
 								{t.toolConfirmation.commandPagerTitle}{' '}
 								<Text color={theme.colors.menuInfo}>
@@ -823,8 +995,8 @@ export default function ToolConfirmation({
 
 			{/* Display multiple tools */}
 			{formattedAllTools && multiToolPager ? (
-				<Box flexDirection="column" marginBottom={1}>
-					<Box marginBottom={1}>
+				<Box flexDirection="column">
+					<Box>
 						<Text>
 							{t.toolConfirmation.tools}{' '}
 							<Text bold color={theme.colors.menuInfo}>
@@ -878,7 +1050,7 @@ export default function ToolConfirmation({
 				</Box>
 			) : null}
 
-			<Box marginBottom={1}>
+			<Box>
 				<Text dimColor>{t.toolConfirmation.selectAction}</Text>
 			</Box>
 

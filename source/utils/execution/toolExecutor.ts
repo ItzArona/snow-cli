@@ -15,6 +15,9 @@ import type {ConfirmationResult} from '../../ui/components/tools/ToolConfirmatio
 import type {ImageContent} from '../../api/types.js';
 import type {UnifiedHookExecutionResult} from './unifiedHooksExecutor.js';
 import {extractMultimodalContent} from './toolResultNormalizer.js';
+import {logger} from '../core/logger.js';
+
+const log = logger.child('execution.toolExecutor');
 
 //安全解析JSON，处理可能被拼接的多个JSON对象
 function safeParseToolArguments(argsString: string): Record<string, any> {
@@ -25,6 +28,10 @@ function safeParseToolArguments(argsString: string): Record<string, any> {
 	try {
 		return JSON.parse(argsString);
 	} catch (error) {
+		log.debug(
+			'Failed to parse full tool arguments JSON, attempting partial extraction',
+			{error, argsString},
+		);
 		//尝试只解析第一个完整的JSON对象
 		//这处理了多个工具调用参数被错误拼接的情况
 		const firstBraceIndex = argsString.indexOf('{');
@@ -67,7 +74,11 @@ function safeParseToolArguments(argsString: string): Record<string, any> {
 						);
 						try {
 							return JSON.parse(firstJsonObject);
-						} catch {
+						} catch (firstObjError) {
+							log.debug(
+								'Failed to parse extracted JSON object from tool arguments',
+								{error: firstObjError, firstJsonObject},
+							);
 							return {};
 						}
 					}
@@ -212,13 +223,122 @@ function extractHookProvidedAnswer(
 			) {
 				return {selected: parsed};
 			}
-		} catch {
+		} catch (error) {
+			log.debug(
+				'Failed to parse selected option JSON, treating as raw string',
+				{error, rawOutput},
+			);
 			// 不是有效的 JSON，按纯文本处理
 			return {selected: rawOutput};
 		}
 	}
 
 	return null;
+}
+
+/**
+ * Collect plain text from an arbitrary tool result payload.
+ * Mirrors the shapes produced by built-in services and external MCP servers.
+ */
+function collectToolResultText(raw: unknown, depth = 0): string {
+	if (raw === null || raw === undefined || depth > 4) {
+		return '';
+	}
+	if (typeof raw === 'string') {
+		return raw;
+	}
+	if (Array.isArray(raw)) {
+		return raw
+			.map(item => collectToolResultText(item, depth + 1))
+			.filter(Boolean)
+			.join('\n');
+	}
+	if (typeof raw === 'object') {
+		const object = raw as Record<string, unknown>;
+		if (object['__toolResultContent'] !== undefined) {
+			return collectToolResultText(object['__toolResultContent'], depth + 1);
+		}
+		if (Array.isArray(object['content'])) {
+			return collectToolResultText(object['content'], depth + 1);
+		}
+		if (typeof object['text'] === 'string') {
+			return object['text'];
+		}
+		if (typeof object['error'] === 'string') {
+			return object['error'];
+		}
+		if (typeof object['message'] === 'string') {
+			return object['message'];
+		}
+	}
+	return '';
+}
+
+/**
+ * Decide whether a tool result represents a failure worth repairing.
+ * Explicit `isError` / `success: false` flags win; otherwise the
+ * `Error:` convention used across built-in tools is checked.
+ */
+function detectToolResultFailure(raw: unknown): {
+	failed: boolean;
+	text: string;
+} {
+	let inner: unknown = raw;
+	if (
+		raw &&
+		typeof raw === 'object' &&
+		(raw as Record<string, unknown>)['__toolResultContent'] !== undefined
+	) {
+		inner = (raw as Record<string, unknown>)['__toolResultContent'];
+	}
+
+	if (inner && typeof inner === 'object' && !Array.isArray(inner)) {
+		const object = inner as Record<string, unknown>;
+		if (object['isError'] === true || object['success'] === false) {
+			return {failed: true, text: collectToolResultText(inner)};
+		}
+	}
+
+	const text = collectToolResultText(raw).trim();
+	if (/^error\s*[:：]/i.test(text)) {
+		return {failed: true, text};
+	}
+
+	return {failed: false, text};
+}
+
+/**
+ * Append a short correction note to a tool result without changing its shape.
+ */
+function appendToolResultNote(raw: unknown, note: string): unknown {
+	if (typeof raw === 'string') {
+		return `${raw}\n\n${note}`;
+	}
+	if (Array.isArray(raw)) {
+		return [...raw, {type: 'text', text: note}];
+	}
+	if (raw && typeof raw === 'object') {
+		const object = raw as Record<string, unknown>;
+		if (object['__toolResultContent'] !== undefined) {
+			return {
+				...object,
+				__toolResultContent: appendToolResultNote(
+					object['__toolResultContent'],
+					note,
+				),
+			};
+		}
+		if (Array.isArray(object['content'])) {
+			return {
+				...object,
+				content: [...object['content'], {type: 'text', text: note}],
+			};
+		}
+		if (typeof object['text'] === 'string') {
+			return {...object, text: `${object['text']}\n\n${note}`};
+		}
+	}
+	return raw;
 }
 
 /**
@@ -272,8 +392,12 @@ export async function executeToolCall(
 			}
 		}
 
+		// Arguments actually executed. Tool-call correction may replace them
+		// with a repaired object, and downstream hooks must see the truth.
+		let executedArguments: Record<string, any> | null = null;
 		try {
 			const args = safeParseToolArguments(toolCall.function.arguments);
+			executedArguments = args;
 			recordToolContent(
 				telemetry.span,
 				'tool.input',
@@ -404,7 +528,11 @@ export async function executeToolCall(
 					if (agentConfig) {
 						agentName = agentConfig.name;
 					}
-				} catch {
+				} catch (error) {
+					log.debug('Failed to resolve sub-agent configuration', {
+						error,
+						agentId,
+					});
 					// Fallback to agentId if lookup fails
 				}
 
@@ -515,13 +643,228 @@ export async function executeToolCall(
 					runningSubAgentTracker.unregister(toolCall.id);
 				}
 			} else {
-				// Regular tool execution
-				const toolResult = await executeMCPTool(
-					toolCall.function.name,
-					args,
-					abortSignal,
-					onTokenUpdate,
-				);
+				// Regular tool execution, with optional argument repair on failure.
+				let correctionModule: typeof import('./toolCorrection.js') | null =
+					null;
+				let correctionAllowed = false;
+				try {
+					correctionModule = await import('./toolCorrection.js');
+					correctionAllowed =
+						correctionModule.isToolCorrectionEnabledForTool(
+							toolCall.function.name,
+						) && !abortSignal?.aborted;
+				} catch (error) {
+					console.warn('Failed to load tool correction module:', error);
+				}
+
+				const maxRepairs = correctionModule
+					? correctionModule.MAX_TOOL_CORRECTION_ATTEMPTS
+					: 0;
+				const repairAttempts: Array<{
+					argumentsJson: string;
+					error: string;
+				}> = [];
+				let pendingRepairArguments: string | null = null;
+				let corrected = false;
+				let correctionNoticeActive = false;
+				let lastRepairReasoning = '';
+				// Arguments adopted by the last successful repair. Applied to the
+				// original tool call only when the repaired execution succeeds, so
+				// the main flow never sees a failed correction as its own call.
+				let correctedArgumentsJson: string | null = null;
+				let currentArguments: Record<string, any> = args;
+				let toolResult: any = undefined;
+				let lastThrownError: unknown = null;
+
+				for (let executionIndex = 0; ; executionIndex += 1) {
+					lastThrownError = null;
+					try {
+						toolResult = await executeMCPTool(
+							toolCall.function.name,
+							currentArguments,
+							abortSignal,
+							onTokenUpdate,
+						);
+					} catch (error) {
+						lastThrownError = error;
+						toolResult = undefined;
+					}
+
+					const failure = lastThrownError
+						? {
+								failed: true,
+								text: `Error: ${
+									lastThrownError instanceof Error
+										? lastThrownError.message
+										: String(lastThrownError)
+								}`,
+						  }
+						: detectToolResultFailure(toolResult);
+
+					if (!failure.failed) {
+						break;
+					}
+
+					// Record the repaired arguments that just failed before asking
+					// the repair model for the next candidate.
+					if (pendingRepairArguments) {
+						repairAttempts.push({
+							argumentsJson: pendingRepairArguments,
+							error: failure.text,
+						});
+						pendingRepairArguments = null;
+					}
+
+					if (
+						!correctionAllowed ||
+						!correctionModule ||
+						executionIndex >= maxRepairs ||
+						abortSignal?.aborted
+					) {
+						break;
+					}
+
+					const repairAttempt = executionIndex + 1;
+					correctionNoticeActive = true;
+					correctionModule.emitToolCorrectionStatus({
+						phase: 'correcting',
+						toolName: toolCall.function.name,
+						attempt: repairAttempt,
+						maxAttempts: maxRepairs,
+					});
+
+					const metadata = await correctionModule.resolveToolMetadata(
+						toolCall.function.name,
+					);
+					const decision = await correctionModule.requestToolCorrection({
+						toolName: toolCall.function.name,
+						toolDescription: metadata.description,
+						inputSchemaJson: metadata.inputSchemaJson,
+						originalArgumentsJson: toolCall.function.arguments,
+						failure: failure.text,
+						attempts: repairAttempts,
+						attempt: repairAttempt,
+						abortSignal,
+					});
+
+					if (!decision || !decision.retry) {
+						lastRepairReasoning = decision?.reasoning ?? '';
+						if (abortSignal?.aborted) {
+							// Per-turn interruption: clear the live notice instead of
+							// leaving a spinner behind in the status line.
+							correctionModule.emitToolCorrectionStatus(null);
+						}
+						break;
+					}
+
+					let repairedArguments: Record<string, any>;
+					try {
+						const parsedArguments = JSON.parse(decision.argumentsJson);
+						if (
+							!parsedArguments ||
+							typeof parsedArguments !== 'object' ||
+							Array.isArray(parsedArguments)
+						) {
+							break;
+						}
+						repairedArguments = parsedArguments;
+					} catch {
+						break;
+					}
+
+					pendingRepairArguments = decision.argumentsJson;
+					lastRepairReasoning = decision.reasoning;
+					currentArguments = repairedArguments;
+					executedArguments = repairedArguments;
+					corrected = true;
+					correctedArgumentsJson = decision.argumentsJson;
+
+					correctionModule.emitToolCorrectionStatus({
+						phase: 'retrying',
+						toolName: toolCall.function.name,
+						attempt: repairAttempt,
+						maxAttempts: maxRepairs,
+						reasoning: decision.reasoning,
+					});
+				}
+
+				if (lastThrownError) {
+					if (corrected && correctionModule) {
+						correctionModule.emitToolCorrectionStatus({
+							phase: 'exhausted',
+							toolName: toolCall.function.name,
+							attempt: Math.max(1, repairAttempts.length),
+							maxAttempts: maxRepairs,
+							reasoning: lastRepairReasoning,
+						});
+					} else if (correctionModule && correctionNoticeActive) {
+						if (abortSignal?.aborted) {
+							correctionModule.emitToolCorrectionStatus(null);
+						} else {
+							correctionModule.emitToolCorrectionStatus({
+								phase: 'exhausted',
+								toolName: toolCall.function.name,
+								attempt: 1,
+								maxAttempts: maxRepairs,
+								reasoning: lastRepairReasoning,
+							});
+						}
+					}
+					throw lastThrownError;
+				}
+
+				if (corrected && correctionModule) {
+					const finalFailure = detectToolResultFailure(toolResult);
+					if (!finalFailure.failed) {
+						// The repaired arguments replace the main flow's original
+						// call, so the conversation history and UI show exactly the
+						// call that actually ran. The tool result still carries a
+						// short note so the main model knows the correction agent
+						// acted; intermediate failed attempts are never injected.
+						if (correctedArgumentsJson) {
+							toolCall.function.arguments = correctedArgumentsJson;
+						}
+						correctionModule.emitToolCorrectionStatus({
+							phase: 'success',
+							toolName: toolCall.function.name,
+							attempt: Math.max(1, repairAttempts.length + 1),
+							maxAttempts: maxRepairs,
+							reasoning: lastRepairReasoning,
+						});
+						toolResult = appendToolResultNote(
+							toolResult,
+							`[Tool Correction] The correction agent repaired this call's arguments after the original invocation failed (repair note: ${
+								lastRepairReasoning || 'arguments repaired'
+							}). The call was re-executed with the repaired arguments and succeeded. Continue with this result and do not repeat the original failing call.`,
+						);
+					} else {
+						correctionModule.emitToolCorrectionStatus({
+							phase: 'exhausted',
+							toolName: toolCall.function.name,
+							attempt: Math.max(1, repairAttempts.length),
+							maxAttempts: maxRepairs,
+							reasoning: lastRepairReasoning,
+						});
+					}
+				}
+
+				if (correctionModule && correctionNoticeActive && !corrected) {
+					// The repair request ran but no repaired execution was possible
+					// (unrepairable failure, invalid arguments, blocked retry...).
+					if (abortSignal?.aborted) {
+						correctionModule.emitToolCorrectionStatus(null);
+					} else {
+						correctionModule.emitToolCorrectionStatus({
+							phase: 'exhausted',
+							toolName: toolCall.function.name,
+							attempt: 1,
+							maxAttempts: maxRepairs,
+							reasoning: lastRepairReasoning,
+						});
+					}
+				} else if (abortSignal?.aborted && correctionModule) {
+					correctionModule.emitToolCorrectionStatus(null);
+				}
 
 				// Diff metadata is captured before token truncation inside executeMCPTool
 				const {extractFilesystemEditDiffFromRawResult} = await import(
@@ -549,9 +892,9 @@ export async function executeToolCall(
 					if (
 						editDiffData &&
 						!editDiffData['filename'] &&
-						typeof args['filePath'] === 'string'
+						typeof currentArguments['filePath'] === 'string'
 					) {
-						editDiffData['filename'] = args['filePath'];
+						editDiffData['filename'] = currentArguments['filePath'];
 					}
 				}
 
@@ -665,7 +1008,9 @@ export async function executeToolCall(
 					'afterToolCall',
 					{
 						toolName: toolCall.function.name,
-						args: safeParseToolArguments(toolCall.function.arguments),
+						args:
+							executedArguments ??
+							safeParseToolArguments(toolCall.function.arguments),
 						result,
 						error: executionError,
 					},
@@ -759,7 +1104,8 @@ function getToolResourceType(toolName: string): string {
 	if (
 		toolName === 'filesystem-edit' ||
 		toolName === 'filesystem-replaceedit' ||
-		toolName === 'filesystem-create'
+		toolName === 'filesystem-create' ||
+		toolName === 'filesystem-copy'
 	) {
 		return 'filesystem'; // Will be further refined by file path
 	}
@@ -782,7 +1128,11 @@ function getResourceIdentifier(toolCall: ToolCall): string {
 			if (args?.['action'] === 'get') {
 				return `independent:${toolCall.id}`;
 			}
-		} catch {
+		} catch (error) {
+			log.debug('Failed to parse todo tool arguments for resource identifier', {
+				error,
+				toolCallId: toolCall.id,
+			});
 			// fall through to serialized todo-state
 		}
 		return 'todo-state';
@@ -795,7 +1145,11 @@ function getResourceIdentifier(toolCall: ToolCall): string {
 			if (args?.['action'] === 'query' || args?.['action'] === 'list') {
 				return `independent:${toolCall.id}`;
 			}
-		} catch {
+		} catch (error) {
+			log.debug(
+				'Failed to parse notebook tool arguments for resource identifier',
+				{error, toolCallId: toolCall.id},
+			);
 			// fall through to serialized notebook-state
 		}
 		return 'notebook-state';
@@ -826,7 +1180,11 @@ function getResourceIdentifier(toolCall: ToolCall): string {
 				// For batch operations, treat as independent (already handling multiple files)
 				return `filesystem-batch:${toolCall.id}`;
 			}
-		} catch {
+		} catch (error) {
+			log.debug(
+				'Failed to parse filesystem tool arguments for resource identifier',
+				{error, toolCallId: toolCall.id},
+			);
 			// Parsing error, treat as independent
 		}
 	}

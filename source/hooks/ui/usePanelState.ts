@@ -32,18 +32,19 @@ export type PanelState = {
 	showProfileEditPanel: boolean;
 	editingProfileName: string | null;
 	showModelsPanel: boolean;
+	showOAuthPanel: boolean;
 	showDiffReviewPanel: boolean;
-	showConnectionPanel: boolean;
 	showTelemetryPanel: boolean;
 	showNewPromptPanel: boolean;
 	showTodoListPanel: boolean;
 	showTaskManagerPanel: boolean;
+	showResourceManagerPanel: boolean;
 	showPixelEditor: boolean;
 	showGamesPanel: boolean;
+	showConnectPanel: boolean;
 	showAnyPanel: boolean;
 	activeAnyPanelPluginId: string | null;
 	showIdeSelectPanel: boolean;
-	connectionPanelApiUrl?: string;
 	profileSelectedIndex: number;
 	profileSearchQuery: string;
 	currentProfileName: string;
@@ -55,18 +56,18 @@ export type PanelActions = {
 	setShowMcpPanel: Dispatch<SetStateAction<boolean>>;
 	setShowUsagePanel: Dispatch<SetStateAction<boolean>>;
 	setShowHelpPanel: Dispatch<SetStateAction<boolean>>;
-	setShowConnectionPanel: Dispatch<SetStateAction<boolean>>;
 	setShowTelemetryPanel: Dispatch<SetStateAction<boolean>>;
 	setShowNewPromptPanel: Dispatch<SetStateAction<boolean>>;
-	setConnectionPanelApiUrl: Dispatch<SetStateAction<string | undefined>>;
 	setShowCustomCommandConfig: Dispatch<SetStateAction<boolean>>;
 	setShowSkillsCreation: Dispatch<SetStateAction<boolean>>;
 	setShowSkillsInstall: Dispatch<SetStateAction<boolean>>;
 	setShowSkillsListPanel: Dispatch<SetStateAction<boolean>>;
 	setShowTodoListPanel: Dispatch<SetStateAction<boolean>>;
 	setShowTaskManagerPanel: Dispatch<SetStateAction<boolean>>;
+	setShowResourceManagerPanel: Dispatch<SetStateAction<boolean>>;
 	setShowPixelEditor: Dispatch<SetStateAction<boolean>>;
 	setShowGamesPanel: Dispatch<SetStateAction<boolean>>;
+	setShowConnectPanel: Dispatch<SetStateAction<boolean>>;
 	setShowAnyPanel: Dispatch<SetStateAction<boolean>>;
 	setActiveAnyPanelPluginId: Dispatch<SetStateAction<string | null>>;
 	setShowIdeSelectPanel: Dispatch<SetStateAction<boolean>>;
@@ -84,6 +85,7 @@ export type PanelActions = {
 	setShowProfileEditPanel: Dispatch<SetStateAction<boolean>>;
 	setEditingProfileName: Dispatch<SetStateAction<string | null>>;
 	setShowModelsPanel: Dispatch<SetStateAction<boolean>>;
+	setShowOAuthPanel: Dispatch<SetStateAction<boolean>>;
 	setShowDiffReviewPanel: Dispatch<SetStateAction<boolean>>;
 	setProfileSelectedIndex: Dispatch<SetStateAction<number>>;
 	setProfileSearchQuery: Dispatch<SetStateAction<string>>;
@@ -103,6 +105,12 @@ export type PanelActions = {
 		hasPendingUserQuestion: boolean;
 	}) => void;
 	handleProfileSelect: (profileName: string) => void;
+	/**
+	 * 重新从磁盘读取 active profile 并刷新内存状态。
+	 * /oauth 登录后切换配置等"绕过 ProfilePanel"的切换路径必须调用它，
+	 * 否则状态栏等界面仍会显示旧配置（看起来像需要重启才生效）。
+	 */
+	refreshCurrentProfileName: () => void;
 	handleEscapeKey: () => boolean; // Returns true if ESC was handled
 	isAnyPanelOpen: () => boolean;
 };
@@ -136,22 +144,22 @@ export function usePanelState(): PanelState & PanelActions {
 		null,
 	);
 	const [showModelsPanel, setShowModelsPanel] = useState(false);
+	const [showOAuthPanel, setShowOAuthPanel] = useState(false);
 	const [showDiffReviewPanel, setShowDiffReviewPanel] = useState(false);
-	const [showConnectionPanel, setShowConnectionPanel] = useState(false);
 	const [showTelemetryPanel, setShowTelemetryPanel] = useState(false);
 	const [showNewPromptPanel, setShowNewPromptPanel] = useState(false);
 	const [showTodoListPanel, setShowTodoListPanel] = useState(false);
 	const [showTaskManagerPanel, setShowTaskManagerPanel] = useState(false);
+	const [showResourceManagerPanel, setShowResourceManagerPanel] =
+		useState(false);
 	const [showPixelEditor, setShowPixelEditor] = useState(false);
 	const [showGamesPanel, setShowGamesPanel] = useState(false);
+	const [showConnectPanel, setShowConnectPanel] = useState(false);
 	const [showAnyPanel, setShowAnyPanel] = useState(false);
 	const [activeAnyPanelPluginId, setActiveAnyPanelPluginId] = useState<
 		string | null
 	>(null);
 	const [showIdeSelectPanel, setShowIdeSelectPanel] = useState(false);
-	const [connectionPanelApiUrl, setConnectionPanelApiUrl] = useState<
-		string | undefined
-	>(undefined);
 	const [profileSelectedIndex, setProfileSelectedIndex] = useState(0);
 	const [profileSearchQuery, setProfileSearchQuery] = useState('');
 	const [currentProfileName, setCurrentProfileName] = useState(() => {
@@ -186,14 +194,16 @@ export function usePanelState(): PanelState & PanelActions {
 			showBranchPanel ||
 			showProfilePanel ||
 			showModelsPanel ||
+			showOAuthPanel ||
 			showDiffReviewPanel ||
-			showConnectionPanel ||
 			showTelemetryPanel ||
 			showNewPromptPanel ||
 			showTodoListPanel ||
 			showTaskManagerPanel ||
+			showResourceManagerPanel ||
 			showPixelEditor ||
 			showGamesPanel ||
+			showConnectPanel ||
 			showAnyPanel ||
 			showIdeSelectPanel ||
 			options.hasPendingRollback ||
@@ -251,6 +261,15 @@ export function usePanelState(): PanelState & PanelActions {
 		setShowProfilePanel(false);
 		setProfileSelectedIndex(0);
 		setProfileSearchQuery('');
+	};
+
+	// 刷新"当前配置"显示：/oauth 等路径直接切换 active profile 后调用，
+	// 否则状态栏、ProfilePanel 高亮等仍按旧配置渲染（需重启才更新）。
+	const refreshCurrentProfileName = () => {
+		const profiles = getAllProfiles();
+		const activeName = getActiveProfileName();
+		const profile = profiles.find(p => p.name === activeName);
+		setCurrentProfileName(profile?.displayName || activeName);
 	};
 
 	const handleEscapeKey = (): boolean => {
@@ -353,11 +372,6 @@ export function usePanelState(): PanelState & PanelActions {
 			return true;
 		}
 
-		// ConnectionPanel handles its own ESC key logic internally
-		if (showConnectionPanel) {
-			return false; // Let ConnectionPanel handle ESC
-		}
-
 		// TelemetryPanel handles its own ESC key logic internally
 		if (showTelemetryPanel) {
 			return false;
@@ -382,6 +396,12 @@ export function usePanelState(): PanelState & PanelActions {
 			return false; // Let ModelsPanel handle ESC
 		}
 
+		// OAuthPanel handles its own ESC key logic internally
+		// Don't close it here - let the panel decide when to close
+		if (showOAuthPanel) {
+			return false; // Let OAuthPanel handle ESC
+		}
+
 		// NewPromptPanel handles its own ESC key logic internally
 		if (showNewPromptPanel) {
 			return false; // Let NewPromptPanel handle ESC
@@ -391,9 +411,13 @@ export function usePanelState(): PanelState & PanelActions {
 			setShowTodoListPanel(false);
 			return true;
 		}
-
 		if (showTaskManagerPanel) {
 			setShowTaskManagerPanel(false);
+			return true;
+		}
+
+		if (showResourceManagerPanel) {
+			setShowResourceManagerPanel(false);
 			return true;
 		}
 
@@ -403,6 +427,10 @@ export function usePanelState(): PanelState & PanelActions {
 
 		if (showGamesPanel) {
 			return false; // Let GamesScreen handle ESC
+		}
+
+		if (showConnectPanel) {
+			return false; // Let ConnectScreen handle ESC
 		}
 		// AnyPanelScreen handles its own ESC key logic internally
 		if (showAnyPanel) {
@@ -440,14 +468,16 @@ export function usePanelState(): PanelState & PanelActions {
 			showProfilePanel ||
 			showProfileEditPanel ||
 			showModelsPanel ||
+			showOAuthPanel ||
 			showDiffReviewPanel ||
-			showConnectionPanel ||
 			showTelemetryPanel ||
 			showNewPromptPanel ||
 			showTodoListPanel ||
 			showTaskManagerPanel ||
+			showResourceManagerPanel ||
 			showPixelEditor ||
 			showGamesPanel ||
+			showConnectPanel ||
 			showAnyPanel ||
 			showIdeSelectPanel
 		);
@@ -478,18 +508,19 @@ export function usePanelState(): PanelState & PanelActions {
 		showProfileEditPanel,
 		editingProfileName,
 		showModelsPanel,
+		showOAuthPanel,
 		showDiffReviewPanel,
-		showConnectionPanel,
 		showTelemetryPanel,
 		showNewPromptPanel,
 		showTodoListPanel,
 		showTaskManagerPanel,
+		showResourceManagerPanel,
 		showPixelEditor,
 		showGamesPanel,
+		showConnectPanel,
 		showAnyPanel,
 		activeAnyPanelPluginId,
 		showIdeSelectPanel,
-		connectionPanelApiUrl,
 		profileSelectedIndex,
 		profileSearchQuery,
 		currentProfileName,
@@ -517,24 +548,26 @@ export function usePanelState(): PanelState & PanelActions {
 		setShowProfileEditPanel,
 		setEditingProfileName,
 		setShowModelsPanel,
+		setShowOAuthPanel,
 		openProfileEdit,
 		closeProfileEditAndReturnToPicker,
 		setShowDiffReviewPanel,
-		setShowConnectionPanel,
 		setShowTelemetryPanel,
 		setShowNewPromptPanel,
 		setShowTodoListPanel,
 		setShowTaskManagerPanel,
+		setShowResourceManagerPanel,
 		setShowPixelEditor,
 		setShowGamesPanel,
+		setShowConnectPanel,
 		setShowAnyPanel,
 		setActiveAnyPanelPluginId,
 		setShowIdeSelectPanel,
-		setConnectionPanelApiUrl,
 		setProfileSelectedIndex,
 		setProfileSearchQuery,
 		handleSwitchProfile,
 		handleProfileSelect,
+		refreshCurrentProfileName,
 		handleEscapeKey,
 		isAnyPanelOpen,
 	};

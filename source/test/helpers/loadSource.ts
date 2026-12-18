@@ -61,6 +61,27 @@ export function loadSource<T>(
 		},
 	);
 	const module = {exports: {}};
+	const defaultLogger: Record<string, unknown> = {
+		log() {},
+		info() {},
+		warn() {},
+		error() {},
+		debug() {},
+	};
+	defaultLogger['child'] = () => defaultLogger;
+	const mergedGlobals: Record<string, unknown> = {...globals};
+	if (
+		mergedGlobals['logger'] &&
+		typeof mergedGlobals['logger'] === 'object' &&
+		!('child' in (mergedGlobals['logger'] as Record<string, unknown>))
+	) {
+		const rawLogger = mergedGlobals['logger'] as Record<string, unknown>;
+		mergedGlobals['logger'] = {
+			...defaultLogger,
+			...rawLogger,
+			child: () => ({...defaultLogger, ...rawLogger}),
+		};
+	}
 	runInNewContext(compiled.outputText, {
 		module,
 		exports: module.exports,
@@ -75,10 +96,11 @@ export function loadSource<T>(
 		setInterval,
 		clearInterval,
 		console: {log() {}, warn() {}, error() {}},
+		logger: defaultLogger,
 		mockImport: async (specifier: string) => {
 			throw new Error(`Unexpected import: ${specifier}`);
 		},
-		...globals,
+		...mergedGlobals,
 	});
 	return module.exports as T;
 }

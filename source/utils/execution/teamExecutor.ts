@@ -30,6 +30,32 @@ import {
 	buildAgentWorkerSystemPrompt,
 	ensureAgentWorkerSystemPrompt,
 } from '../../prompt/agentWorkerSystemPrompt.js';
+import {checkYoloPermission} from './yoloPermissionChecker.js';
+import {logger} from '../core/logger.js';
+
+const log = logger.child('execution.teamExecutor');
+
+/**
+ * 判断 teammate 的工具调用是否需要用户确认。
+ *
+ * YOLO 模式下普通工具自动批准，但敏感命令（rm -rf、git push --force 等）
+ * 与主 Agent / 子 Agent 保持一致，仍必须经过用户确认，除非该工具已被
+ * 用户显式加入“始终允许”列表。
+ */
+export async function resolveTeammateToolApproval(
+	toolName: string,
+	toolArgs: any,
+	yoloMode: boolean,
+	isToolAutoApproved?: (toolName: string) => boolean,
+): Promise<{approved: boolean; isSensitive: boolean}> {
+	const permission = await checkYoloPermission(toolName, toolArgs, yoloMode);
+	return {
+		approved:
+			!permission.needsConfirmation ||
+			Boolean(isToolAutoApproved && isToolAutoApproved(toolName)),
+		isSensitive: permission.isSensitive,
+	};
+}
 
 export interface TeammateExecutionOptions {
 	onMessage?: (message: SubAgentMessage) => void;
@@ -642,6 +668,7 @@ ${role ? `Your role: ${role}` : ''}
 									model,
 									messages,
 									temperature: 0,
+									max_tokens: config.maxTokens || 4096,
 									...workerRequestOptions,
 									tools: allowedTools,
 								},
@@ -653,6 +680,7 @@ ${role ? `Your role: ${role}` : ''}
 									model,
 									messages,
 									temperature: 0,
+									max_tokens: config.maxTokens || 4096,
 									tools: allowedTools,
 									prompt_cache_key: currentSession?.id,
 									...workerRequestOptions,
@@ -664,6 +692,7 @@ ${role ? `Your role: ${role}` : ''}
 									model,
 									messages,
 									temperature: 0,
+									max_tokens: config.maxTokens || 4096,
 									...workerRequestOptions,
 									tools: allowedTools,
 								},
@@ -1232,9 +1261,23 @@ ${role ? `Your role: ${role}` : ''}
 							/* empty */
 						}
 
-						let approved = yoloMode || false;
-						if (!approved && isToolAutoApproved) {
-							approved = isToolAutoApproved(toolName);
+						// YOLO 模式下默认自动批准，但敏感命令必须与主 Agent 一样走用户确认，
+						// 避免 teammate 成为绕过敏感命令人工闸门的通道。
+						const approval = await resolveTeammateToolApproval(
+							toolName,
+							toolArgs,
+							yoloMode || false,
+							isToolAutoApproved,
+						);
+						let approved = approval.approved;
+						if (!approved && approval.isSensitive) {
+							log.debug(
+								'Teammate sensitive command requires user confirmation',
+								{
+									toolName,
+									command: toolArgs.command,
+								},
+							);
 						}
 						if (!approved && requestToolConfirmation) {
 							const confirmResult = await requestToolConfirmation(
@@ -1263,8 +1306,18 @@ ${role ? `Your role: ${role}` : ''}
 								});
 								continue;
 							}
-						} else {
-							approved = true;
+						} else if (!approved) {
+							// fail-closed：需要确认但没有任何确认通道时拒绝执行，
+							// 与子 Agent 的审批策略保持一致。
+							const feedback =
+								'Tool execution requires user confirmation, but no confirmation channel is available';
+							emitToolResultEvent(tc.id, toolName, feedback);
+							messages.push({
+								role: 'tool' as const,
+								tool_call_id: tc.id,
+								content: feedback,
+							});
+							continue;
 						}
 
 						if (approved) {

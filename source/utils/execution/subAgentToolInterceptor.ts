@@ -11,14 +11,16 @@ import {
 import {runningSubAgentTracker} from './runningSubAgentTracker.js';
 import {unifiedHooksExecutor} from './unifiedHooksExecutor.js';
 import {interpretHookResult} from './hookResultInterpreter.js';
-import {connectionManager} from '../connection/ConnectionManager.js';
 import {emitSubAgentMessage} from './subAgentTypes.js';
 import type {SubAgentExecutionContext, ChatMessage} from './subAgentTypes.js';
+import {logger} from '../core/logger.js';
 import {
 	getAgentSpawnPermissionError,
 	getAgentToolPermissionError,
 	runWithAgentExecutionPolicy,
 } from './agentExecutionPolicy.js';
+
+const log = logger.child('execution.subAgentInterceptor');
 
 export interface InterceptResult {
 	remainingToolCalls: any[];
@@ -345,7 +347,11 @@ export async function interceptSpawnSubAgent(
 					if (agentConfig) {
 						spawnAgentName = agentConfig.name;
 					}
-				} catch {
+				} catch (error) {
+					log.debug(
+						'Failed to resolve sub-agent configuration for spawn, falling back to builtin name',
+						{spawnAgentId, error},
+					);
 					const builtinNames: Record<string, string> = {
 						agent_explore: 'Explore Agent',
 						agent_plan: 'Plan Agent',
@@ -532,18 +538,8 @@ export async function interceptAskUser(
 				}
 			} catch (hookError) {
 				console.warn(
-					'Failed to execute beforeToolCall hook for askuser in sub-agent:',
+					'Failed to execute beforeToolCall hook for askuser in sub-agent',
 					hookError,
-				);
-			}
-
-			// Notify server that user interaction is needed.
-			if (connectionManager.isConnected()) {
-				await connectionManager.notifyUserInteractionNeeded(
-					question,
-					options,
-					askUserTool.id,
-					multiSelect,
 				);
 			}
 

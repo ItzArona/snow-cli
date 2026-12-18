@@ -21,6 +21,10 @@ _在终端中进行 Agentic 编程_
 
 </div>
 
+## Snow App 桌面客户端
+
+> **Snow App** 是 Snow CLI 的桌面编程客户端，下载地址：[https://github.com/MayDay-wpf/snow-app](https://github.com/MayDay-wpf/snow-app)
+
 ## 感谢开发者
 
 <a href="https://github.com/MayDay-wpf/snow-cli/graphs/contributors">
@@ -37,6 +41,30 @@ _在终端中进行 Agentic 编程_
     </tr>
   </thead>
   <tbody>
+    <tr>
+      <td align="center">
+        <a href="https://kfccrazythursday.com"><img src="docs/images/logo.png" alt="Snow AI Router" width="120"/></a>
+        <br/>
+        <a href="https://kfccrazythursday.com"><b>Snow AI Router</b></a>
+      </td>
+      <td>Snow AI Router 提供低价满血 CCMAX，价格低至 0.2～0.5，<br/><a href="https://kfccrazythursday.com">点此链接注册</a>，即刻开始使用。</td>
+    </tr>
+    <tr>
+      <td align="center">
+        <a href="https://www.packyapi.ai/"><img src="docs/images/packyapi.jpg" alt="PackyCode" width="360"/></a>
+        <br/>
+        <a href="https://www.packyapi.ai/"><b>PackyCode</b></a>
+      </td>
+      <td>PackyCode 是一家稳定、高效的 API 中转服务商，一句话接入主流大模型。统一域名、统一密钥、智能容灾切换，97% 可用性。人民币1:1充值，无汇率无手续费坑，新用户首充立享折扣 + $1免费体验额度，多分组折扣低至 2 折起，提供专属Codex/Claude Code高速通道。<br/><a href="https://www.packyapi.ai/">点此链接注册</a>，立即开始使用！</td>
+    </tr>
+    <tr>
+      <td align="center">
+        <a href="https://go.apimart.ai/gh-snow-cli"><img src="docs/images/apimart.jpg" alt="APIMart" width="360"/></a>
+        <br/>
+        <a href="https://go.apimart.ai/gh-snow-cli"><b>APIMart</b></a>
+      </td>
+      <td>APIMart 是专注 AI 图片/视频生成的低价 API 平台，GPT-Image-2 低至 $0.006/张，1 美元可出图 160+ 张。图片、视频一套异步 API 通吃，提交任务拿 ID、回调取结果，跑批万张不超时、换模型不改代码。按量付费、无月费，<a href="https://go.apimart.ai/gh-snow-cli">通过此注册链接</a>注册即可开用</td>
+    </tr>
     <tr>
       <td align="center">
         <a href="https://bloome.im/app?ref=MayDaywpf&utm_medium=github&utm_source=MayDay-wpf-snow-cli-ivor-202607"><img src="docs/images/bloome-home.png" alt="Bloome" width="360"/></a>
@@ -225,7 +253,7 @@ VSIX/                       # VSCode 扩展源码
 
 ## 友情链接
 
-* [Linux DO](https://linux.do)
+- [Linux DO](https://linux.do)
 
 ## Star History
 

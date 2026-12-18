@@ -19,6 +19,9 @@ import {isSensitiveCommand} from '../../utils/execution/sensitiveCommandManager.
 import {getCurrentTheme} from '../../utils/config/themeConfig.js';
 import {themes} from '../themes/index.js';
 import {useTerminalTitle} from '../../hooks/ui/useTerminalTitle.js';
+import {logger} from '../../utils/core/logger.js';
+
+const log = logger.child('ui:HeadlessModeScreen');
 
 type Props = {
 	prompt: string;
@@ -298,8 +301,11 @@ async function askHeadlessConfirmation(
 			if (args.command) {
 				command = args.command;
 			}
-		} catch {
-			// Ignore parsing errors
+		} catch (e) {
+			log.debug('Failed to parse tool arguments in headless confirmation', {
+				toolArguments,
+				error: e instanceof Error ? e.message : String(e),
+			});
 		}
 
 		// Check if it's a sensitive command
@@ -471,14 +477,17 @@ export default function HeadlessModeScreen({
 					);
 				}
 			} else {
-				// Show normal thinking status with colors
 				const thinkingText = streamingState.isReasoning
 					? 'Deep thinking...'
 					: streamingState.streamTokenCount > 0
 					? 'Writing...'
 					: 'Thinking...';
+				const tokenText =
+					streamingState.streamTokenCount > 0
+						? `↓ ${streamingState.streamTokenCount} tokens`
+						: t.chatScreen.statusAwaitingFirstToken || '···';
 				process.stdout.write(
-					`\r\x1b[96m❆\x1b[90m ${thinkingText} \x1b[33m${streamingState.elapsedSeconds}s\x1b[37m · \x1b[32m↓ ${streamingState.streamTokenCount} tokens\x1b[0m`,
+					`\r\x1b[96m❆\x1b[90m ${thinkingText} \x1b[33m${streamingState.elapsedSeconds}s\x1b[37m · \x1b[32m${tokenText}\x1b[0m`,
 				);
 			}
 		}
@@ -620,8 +629,10 @@ export default function HeadlessModeScreen({
 							const args = JSON.parse(toolCall.function.arguments);
 							const sensitiveCheck = isSensitiveCommand(args.command);
 							needsConfirmation = sensitiveCheck.isSensitive;
-						} catch {
-							// If parsing fails, treat as normal command
+						} catch (e) {
+							log.debug('Failed to parse YOLO terminal-execute args for sensitive check', {
+								error: e instanceof Error ? e.message : String(e),
+							});
 						}
 					}
 

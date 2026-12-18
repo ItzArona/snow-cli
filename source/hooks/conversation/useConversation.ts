@@ -1,7 +1,6 @@
 import type {ChatMessage} from '../../api/chat.js';
 import {getSnowConfig} from '../../utils/config/apiConfig.js';
 import type {Message} from '../../ui/components/chat/MessageList.js';
-import {connectionManager} from '../../utils/connection/ConnectionManager.js';
 import {sessionManager} from '../../utils/session/sessionManager.js';
 import {recordTurnContent, withTurnSpan} from '../../utils/telemetry/otel.js';
 import {getCompanion, isCompanionMuted} from '../../buddy/companion.js';
@@ -40,6 +39,9 @@ export type {
 	ConversationHandlerOptions,
 	UserQuestionResult,
 } from './core/conversationTypes.js';
+import {logger} from '../../utils/core/logger.js';
+
+const log = logger.child('conversation:conversation');
 
 const BUDDY_IN_PROGRESS_COOLDOWN_MS = 45_000;
 let buddyInProgressActive = false;
@@ -393,18 +395,13 @@ async function runConversationWithTools(
 		options.setIsStreaming?.(false);
 
 		try {
-			await connectionManager.notifyMessageProcessingCompleted();
-		} catch {
-			// Ignore notification errors
-		}
-
-		try {
 			const {clearConversationContext} = await import(
 				'../../utils/codebase/conversationContext.js'
 			);
 			clearConversationContext();
-		} catch {
+		} catch (error) {
 			// Ignore errors during cleanup
+			log.debug('Failed to clear conversation context during cleanup', {error});
 		}
 
 		freeEncoder();

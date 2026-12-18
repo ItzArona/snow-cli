@@ -136,6 +136,7 @@ process.on('uncaughtException', (err: Error) => {
 		runFatalExitCleanup(err, 1);
 		return;
 	}
+	emitTerminalExitSequence();
 	console.error('Uncaught Exception:', err);
 	process.exit(1);
 });
@@ -162,6 +163,7 @@ const isQuickCommand = args.some(
 		arg === '--sse' ||
 		arg === '--sse-daemon' ||
 		arg === '--loop-daemon-execute' ||
+		arg === '--connect-worker' ||
 		arg === '--snow-agent-child-worker',
 );
 
@@ -185,6 +187,10 @@ import {join} from 'path';
 import {fileURLToPath} from 'url';
 import {runLegacyConfigMigration} from './utils/config/legacyConfigMigration.js';
 import {shutdownTelemetry} from './utils/telemetry/otel.js';
+import {emitTerminalExitSequence} from './utils/execution/terminal.js';
+import {logger} from './utils/core/logger.js';
+
+const log = logger.child('cli:main');
 
 if (args.includes('--snow-agent-child-worker')) {
 	const {runAgentChildProcessWorker} = await import(
@@ -198,8 +204,9 @@ if (args.includes('--snow-agent-child-worker')) {
 // anything else touches config. Safe no-op when nothing legacy is present.
 try {
 	runLegacyConfigMigration();
-} catch {
+} catch (error) {
 	// Migration failures should never block startup.
+	log.debug('Legacy config migration failed during startup', {error});
 }
 
 // Read version from package.json
@@ -273,8 +280,9 @@ async function checkForUpdates(currentVersion: string): Promise<void> {
 		} else {
 			setUpdateNotice(null);
 		}
-	} catch {
+	} catch (error) {
 		// Silently fail - don't interrupt user experience
+		log.debug('Check for updates failed', {error});
 		setUpdateNotice(null);
 	}
 }
@@ -294,20 +302,21 @@ Usage
   $ snow --loop-daemon-execute <base64-loop-state>
 
 Options
-		--help        Show help
-		--version     Show version
-		--doctor      Run environment diagnostics
-		--update      Update to latest version
-		--update-check Check whether the environment is suitable for updating
-		-c            Skip welcome screen and resume last conversation (optionally specify sessionId)
-		--ask         Quick question mode (headless mode with single prompt, optional sessionId for continuous conversation)
-		--task        Create a background AI task (headless mode, saves session)
-		--task-list   Show background AI task list
-		--loop-daemon-execute Start or continue a detached loop daemon from encoded state (internal)
-		--yolo        Skip welcome screen and enable YOLO mode (auto-approve tools)
-		--yolo-p      Skip welcome screen and enable YOLO+Plan mode
-		--c-yolo      Skip welcome screen, resume last conversation, and enable YOLO mode
-		--dev         Enable developer mode with persistent userId for testing
+    --help        Show help
+    --version     Show version
+    --doctor      Run environment diagnostics
+    --update      Update to latest version
+    --update-check Check whether the environment is suitable for updating
+    -c            Skip welcome screen and resume last conversation (optionally specify sessionId)
+    --ask         Quick question mode (headless mode with single prompt, optional sessionId for continuous conversation)
+    --task        Create a background AI task (headless mode, saves session)
+    --task-list   Show background AI task list
+    --loop-daemon-execute Start or continue a detached loop daemon from encoded state (internal)
+    --connect-worker <base64> Internal: run one IM Connect turn and emit JSONL events
+    --yolo        Skip welcome screen and enable YOLO mode (auto-approve tools)
+    --yolo-p      Skip welcome screen and enable YOLO+Plan mode
+    --c-yolo      Skip welcome screen, resume last conversation, and enable YOLO mode
+    --dev         Enable developer mode with persistent userId for testing
 
 		cmd           Run allowlisted session/slash control commands headlessly
 		              Example: snow cmd buddy hatch name --species=fox --json
@@ -358,6 +367,10 @@ Options
 			loopDaemonExecute: {
 				type: 'string',
 				alias: 'loop-daemon-execute',
+			},
+			connectWorker: {
+				type: 'string',
+				alias: 'connect-worker',
 			},
 			yolo: {
 				type: 'boolean',
@@ -668,6 +681,37 @@ if (cli.flags.taskExecute) {
 	process.exit(0);
 }
 
+// Handle one IM Connect turn (internal use by /connect worker)
+if (typeof cli.flags.connectWorker === 'string' && cli.flags.connectWorker) {
+	try {
+		const raw = cli.flags.connectWorker;
+		let payload: any;
+		try {
+			payload = JSON.parse(readFileSync(raw, 'utf8'));
+		} catch {
+			// 兼容早期以 base64 传递 payload 的调用方式。
+			payload = JSON.parse(Buffer.from(raw, 'base64').toString('utf8'));
+		}
+		const {initGlobalProxy} = await import('./utils/core/proxyUtils.js');
+		initGlobalProxy();
+		const {initializeProfiles} = await import(
+			'./utils/config/configManager.js'
+		);
+		initializeProfiles();
+		const {runConnectWorker} = await import('./utils/connect/workerMain.js');
+		const code = await runConnectWorker(payload);
+		// 给 stdout 一点刷新时间，避免管道场景下最后一行 JSON 被截断。
+		await new Promise(resolve => setTimeout(resolve, 50));
+		process.exit(code);
+	} catch (error) {
+		console.error(
+			'[connect-worker] 启动失败:',
+			error instanceof Error ? error.message : error,
+		);
+		process.exit(1);
+	}
+}
+
 // Startup component that shows loading spinner during update check
 const Startup = ({
 	version,
@@ -710,6 +754,17 @@ const Startup = ({
 				deps.initializeProfiles();
 			} catch (error) {
 				console.error('Failed to initialize profiles:', error);
+			}
+
+			// 旧版订阅档案未绑定请求头方案（身份请求头曾写死在请求代码中）：
+			// 每个配置目录只迁移一次，为仍是空绑定的 OAuth 档案补建方案并绑定。
+			try {
+				const {bindLegacyOAuthProfilesOnce} = await import(
+					'./utils/oauth/headerSchemes.js'
+				);
+				bindLegacyOAuthProfilesOnce();
+			} catch (error) {
+				console.error('Failed to migrate OAuth header schemes:', error);
 			}
 
 			// Handle dev mode
@@ -799,9 +854,7 @@ let cleanupPromise: Promise<void> | null = null;
 
 // Synchronous cleanup for 'exit' event (cannot be async)
 const cleanupSync = () => {
-	process.stdout.write('\x1b[?2004l');
-	process.stdout.write('\x1b[?25h'); // Restore cursor visibility on exit
-	process.stdout.write('\x1b[0 q'); // Restore cursor shape to terminal default (DECSCUSR)
+	emitTerminalExitSequence();
 	// If async cleanup is already running/done, skip deps to avoid double-close of
 	// libuv handles (causes UV_HANDLE_CLOSING assertion failure on Windows)
 	if (!isCleaningUp) {
@@ -834,16 +887,18 @@ const cleanupAsync = async () => {
 				new Promise(resolve => setTimeout(resolve, 1000)),
 			]);
 		}
-	} catch {
+	} catch (error) {
 		// Ignore codebase watcher close errors
+		log.debug('Codebase watcher close error during exit', {error});
 	}
 
 	// Unmount Ink so React effects cleanup (timers, stdin listeners, raw mode)
 	// can release libuv handles before we start closing deps.
 	try {
 		mainInk?.unmount();
-	} catch {
+	} catch (error) {
 		// Ignore unmount errors - already unmounted or in bad state
+		log.debug('Main ink unmount error during exit', {error});
 	}
 
 	// On Windows, Ink unmount restores stdin raw mode and releases TTY handles.
@@ -853,9 +908,7 @@ const cleanupAsync = async () => {
 	// pending uv_close callbacks (stdin reader, chokidar IOCP) can complete.
 	await new Promise(resolve => setTimeout(resolve, 50));
 
-	process.stdout.write('\x1b[?2004l');
-	process.stdout.write('\x1b[?25h'); // Restore cursor visibility on exit
-	process.stdout.write('\x1b[0 q'); // Restore cursor shape to terminal default (DECSCUSR)
+	emitTerminalExitSequence();
 
 	// Import and cleanup command usage manager with timeout
 	const {commandUsageManager} = await import(
@@ -872,8 +925,9 @@ const cleanupAsync = async () => {
 			shutdownTelemetry(),
 			new Promise(resolve => setTimeout(resolve, 5000)),
 		]);
-	} catch {
+	} catch (error) {
 		// Ignore telemetry shutdown errors during exit
+		log.debug('Telemetry shutdown error during exit', {error});
 	}
 
 	// Cleanup global singleton resources (close browser, free encoders, etc.)
@@ -885,8 +939,9 @@ const cleanupAsync = async () => {
 			cleanupGlobalResources(),
 			new Promise(resolve => setTimeout(resolve, 2000)),
 		]);
-	} catch {
+	} catch (error) {
 		// Ignore cleanup errors during exit
+		log.debug('Global resources cleanup error during exit', {error});
 	}
 
 	const deps = (global as any).__deps;
@@ -897,8 +952,9 @@ const cleanupAsync = async () => {
 				deps.closeAllMCPConnections?.(),
 				new Promise(resolve => setTimeout(resolve, 2000)), // 2s timeout
 			]);
-		} catch {
+		} catch (error) {
 			// Ignore MCP close errors
+			log.debug('MCP close error during exit', {error});
 		}
 		// Then kill remaining processes
 		deps.processManager.killAll();
@@ -932,6 +988,9 @@ process.on('SIGTERM', async () => {
 // Wire fatal uncaughtException to the same graceful path as SIGINT (MCP/browser/OTEL/Ink).
 // Defined here so cleanupAsync is in scope; early crashes still use the simple exit path.
 runFatalExitCleanup = (err: unknown, code: number) => {
+	// Disable terminal focus reporting & restore cursor immediately on fatal exit
+	emitTerminalExitSequence();
+
 	const message =
 		err instanceof Error
 			? err.stack || err.message
@@ -942,8 +1001,11 @@ runFatalExitCleanup = (err: unknown, code: number) => {
 
 	// Reuse cleanupPromise so concurrent fatals / signals share one teardown.
 	if (!cleanupPromise) {
-		cleanupPromise = cleanupAsync().catch(() => {
+		cleanupPromise = cleanupAsync().catch(error => {
 			// best-effort
+			log.debug('Cleanup async error during uncaught exception handling', {
+				error,
+			});
 		});
 	}
 	void cleanupPromise.finally(() => {

@@ -1,12 +1,11 @@
-import {useEffect, useCallback} from 'react';
+import {useCallback} from 'react';
 import {useStdout} from 'ink';
-import ansiEscapes from 'ansi-escapes';
+import {clearTerminalScreen} from '../../../utils/execution/terminal.js';
 import type {UseChatLogicProps} from './types.js';
 import type {RollbackMode} from '../../../ui/components/tools/FileRollbackConfirmation.js';
 import {sessionManager} from '../../../utils/session/sessionManager.js';
 import {hashBasedSnapshotManager} from '../../../utils/codebase/hashBasedSnapshot.js';
 import {convertSessionMessagesToUI} from '../../../utils/session/sessionConverter.js';
-import {connectionManager} from '../../../utils/connection/ConnectionManager.js';
 import {cleanIDEContext} from '../../../utils/core/fileUtils.js';
 import {
 	getNotebookRollbackCount,
@@ -33,6 +32,9 @@ import {
 } from '../core/subAgentMessageHandler.js';
 import type {Message} from '../../../ui/components/chat/MessageList.js';
 import type {ChatMessage} from '../../../api/chat.js';
+import {logger} from '../../../utils/core/logger.js';
+
+const log = logger.child('conversation:chatLogic:useRollback');
 
 /**
  * Convert a live messages array index to a snapshot-compatible index.
@@ -101,21 +103,6 @@ export function useRollback(props: UseChatLogicProps) {
 		onResetTerminalTitle,
 	} = props;
 	const {stdout} = useStdout();
-
-	// Notify VSCode/Web when a rollback confirmation is needed
-	useEffect(() => {
-		const pendingRollback = snapshotState.pendingRollback;
-		if (!pendingRollback) {
-			return;
-		}
-
-		void connectionManager.notifyRollbackConfirmationNeeded({
-			filePaths: pendingRollback.filePaths || [],
-			notebookCount: pendingRollback.notebookCount || 0,
-			teamCount: pendingRollback.teamCount || 0,
-			todoCount: pendingRollback.todoCount || 0,
-		});
-	}, [snapshotState.pendingRollback]);
 
 	const getSnapshotIndex = useCallback(
 		(liveIndex: number) => {
@@ -229,7 +216,7 @@ export function useRollback(props: UseChatLogicProps) {
 					setMessages(prev => prev.slice(0, selectedIndex));
 					clearSavedMessages();
 
-					stdout.write(ansiEscapes.clearTerminal);
+					clearTerminalScreen(stdout);
 					setTimeout(() => {
 						setRemountKey(prev => prev + 1);
 						snapshotState.setPendingRollback(null);
@@ -274,7 +261,7 @@ export function useRollback(props: UseChatLogicProps) {
 
 				snapshotState.setSnapshotFileCount(new Map());
 
-				stdout.write(ansiEscapes.clearTerminal);
+				clearTerminalScreen(stdout);
 				onResetTerminalTitle?.();
 				setTimeout(() => {
 					setRemountKey(prev => prev + 1);
@@ -312,7 +299,7 @@ export function useRollback(props: UseChatLogicProps) {
 
 		clearSavedMessages();
 
-		stdout.write(ansiEscapes.clearTerminal);
+		clearTerminalScreen(stdout);
 		onResetTerminalTitle?.();
 		setTimeout(() => {
 			setRemountKey(prev => prev + 1);
@@ -492,7 +479,7 @@ export function useRollback(props: UseChatLogicProps) {
 							shouldRollbackFiles ? undefined : compressedSessionId,
 						);
 					if (switchedToOriginalSession) {
-						stdout.write(ansiEscapes.clearTerminal);
+						clearTerminalScreen(stdout);
 						setTimeout(() => {
 							setRemountKey(prev => prev + 1);
 							snapshotState.setPendingRollback(null);
@@ -541,8 +528,11 @@ export function useRollback(props: UseChatLogicProps) {
 			let detail: any = undefined;
 			try {
 				detail = await response.json();
-			} catch {
-				// ignore
+			} catch (parseError) {
+				log.debug(
+					'Failed to parse rollback response error detail:',
+					parseError,
+				);
 			}
 			throw new Error(
 				`Rollback request failed: ${response.status} ${response.statusText}` +

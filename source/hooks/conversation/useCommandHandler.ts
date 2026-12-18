@@ -21,6 +21,9 @@ import {copyToClipboard} from '../../utils/core/clipboard.js';
 import {useI18n} from '../../i18n/index.js';
 import {getCurrentLanguage} from '../../utils/config/languageConfig.js';
 import {translations} from '../../i18n/index.js';
+import {logger} from '../../utils/core/logger.js';
+
+const log = logger.child('conversation:handlers');
 
 /**
  * Helper function to get export command messages
@@ -66,11 +69,7 @@ type CommandHandlerOptions = {
 	 * 与 onResumeSessionById 区别——除了切换会话，还会启动 Ralph Loop 第一轮。
 	 */
 	onResumeGoalSession?: (sessionId: string) => Promise<void>;
-	setShowConnectionPanel: React.Dispatch<React.SetStateAction<boolean>>;
 	setShowTelemetryPanel: React.Dispatch<React.SetStateAction<boolean>>;
-	setConnectionPanelApiUrl: React.Dispatch<
-		React.SetStateAction<string | undefined>
-	>;
 	setShowMcpPanel: React.Dispatch<React.SetStateAction<boolean>>;
 	setShowHelpPanel: React.Dispatch<React.SetStateAction<boolean>>;
 	onCompressionStatus?: (
@@ -85,8 +84,10 @@ type CommandHandlerOptions = {
 	) => void;
 	setShowTodoListPanel: React.Dispatch<React.SetStateAction<boolean>>;
 	setShowTaskManagerPanel: React.Dispatch<React.SetStateAction<boolean>>;
+	setShowResourceManagerPanel: React.Dispatch<React.SetStateAction<boolean>>;
 	setShowPixelEditor: React.Dispatch<React.SetStateAction<boolean>>;
 	setShowGamesPanel: React.Dispatch<React.SetStateAction<boolean>>;
+	setShowConnectPanel: React.Dispatch<React.SetStateAction<boolean>>;
 	setShowAnyPanel: React.Dispatch<React.SetStateAction<boolean>>;
 	setHybridCompressEnabled: React.Dispatch<React.SetStateAction<boolean>>;
 	setImageCompressEnabled: React.Dispatch<React.SetStateAction<boolean>>;
@@ -97,6 +98,7 @@ type CommandHandlerOptions = {
 	>;
 	setShowUsagePanel: React.Dispatch<React.SetStateAction<boolean>>;
 	setShowModelsPanel: React.Dispatch<React.SetStateAction<boolean>>;
+	setShowOAuthPanel: React.Dispatch<React.SetStateAction<boolean>>;
 	setShowSubAgentDepthPanel: React.Dispatch<React.SetStateAction<boolean>>;
 	setShowCustomCommandConfig: React.Dispatch<React.SetStateAction<boolean>>;
 	setShowSkillsCreation: React.Dispatch<React.SetStateAction<boolean>>;
@@ -187,7 +189,7 @@ export function useCommandHandler(options: CommandHandlerOptions) {
 				await compressionCoordinator.acquireLock('main');
 
 				try {
-					const {performAutoCompression} = await import(
+					const {performAutoCompression, isCompressionAborted} = await import(
 						'../../utils/core/autoCompress.js'
 					);
 
@@ -206,7 +208,9 @@ export function useCommandHandler(options: CommandHandlerOptions) {
 						return;
 					}
 
-					if (!compressionResult) {
+					// 用户按 ESC 中止了 /compact：清空压缩状态，不更新消息/上下文。
+					if (!compressionResult || isCompressionAborted(compressionResult)) {
+						options.onCompressionStatus?.(null);
 						return;
 					}
 
@@ -281,7 +285,11 @@ export function useCommandHandler(options: CommandHandlerOptions) {
 
 				import('../../utils/core/globalCleanup.js')
 					.then(({cleanupGlobalResources}) => cleanupGlobalResources())
-					.catch(() => {});
+					.catch(err => {
+						log.debug('Failed to cleanup global resources on session delete', {
+							error: err,
+						});
+					});
 
 				const commandMessage: Message = {
 					role: 'command',
@@ -354,7 +362,12 @@ export function useCommandHandler(options: CommandHandlerOptions) {
 						// Clean up global singleton resources to reclaim memory
 						import('../../utils/core/globalCleanup.js')
 							.then(({cleanupGlobalResources}) => cleanupGlobalResources())
-							.catch(() => {});
+							.catch(err => {
+								log.debug(
+									'Failed to cleanup global resources on session clear',
+									{error: err},
+								);
+							});
 
 						// Add command message
 						const commandMessage: Message = {
@@ -390,7 +403,12 @@ export function useCommandHandler(options: CommandHandlerOptions) {
 						// Clean up global singleton resources to reclaim memory
 						import('../../utils/core/globalCleanup.js')
 							.then(({cleanupGlobalResources}) => cleanupGlobalResources())
-							.catch(() => {});
+							.catch(err => {
+								log.debug(
+									'Failed to cleanup global resources after onSessionStart failure',
+									{error: err},
+								);
+							});
 
 						const commandMessage: Message = {
 							role: 'command',
@@ -450,9 +468,6 @@ export function useCommandHandler(options: CommandHandlerOptions) {
 				}
 			} else if (result.success && result.action === 'showDiffReviewPanel') {
 				options.setShowDiffReviewPanel(true);
-			} else if (result.success && result.action === 'showConnectionPanel') {
-				options.setConnectionPanelApiUrl(result.apiUrl);
-				options.setShowConnectionPanel(true);
 			} else if (result.success && result.action === 'showTelemetryPanel') {
 				options.setShowTelemetryPanel(true);
 			} else if (result.success && result.action === 'showMcpPanel') {
@@ -481,6 +496,14 @@ export function useCommandHandler(options: CommandHandlerOptions) {
 				options.setMessages(prev => [...prev, commandMessage]);
 			} else if (result.success && result.action === 'showModelsPanel') {
 				options.setShowModelsPanel(true);
+				const commandMessage: Message = {
+					role: 'command',
+					content: '',
+					commandName: commandName,
+				};
+				options.setMessages(prev => [...prev, commandMessage]);
+			} else if (result.success && result.action === 'showOAuthPanel') {
+				options.setShowOAuthPanel(true);
 				const commandMessage: Message = {
 					role: 'command',
 					content: '',
@@ -528,6 +551,10 @@ export function useCommandHandler(options: CommandHandlerOptions) {
 			} else if (result.success && result.action === 'showGamesPanel') {
 				// Games panel shown as an overlay panel
 				options.setShowGamesPanel(true);
+				// Don't add command message to keep UI clean
+			} else if (result.success && result.action === 'showConnectPanel') {
+				// IM Connect panel shown as an overlay panel
+				options.setShowConnectPanel(true);
 				// Don't add command message to keep UI clean
 			} else if (
 				result.success &&
@@ -726,8 +753,15 @@ export function useCommandHandler(options: CommandHandlerOptions) {
 						);
 						const todoService = getTodoService();
 						await todoService.copyTodoList(currentSession.id, forkedSession.id);
-					} catch {
-						// Non-critical
+					} catch (e) {
+						log.debug(
+							'Failed to copy todo list to forked session (non-critical)',
+							{
+								sourceSessionId: currentSession.id,
+								forkedSessionId: forkedSession.id,
+								error: e instanceof Error ? e.message : String(e),
+							},
+						);
 					}
 
 					if (options.onResumeSessionById) {
@@ -778,6 +812,8 @@ export function useCommandHandler(options: CommandHandlerOptions) {
 				options.setMessages(prev => [...prev, commandMessage]);
 			} else if (result.success && result.action === 'showTaskManager') {
 				options.setShowTaskManagerPanel(true);
+			} else if (result.success && result.action === 'showResourceManager') {
+				options.setShowResourceManagerPanel(true);
 			} else if (result.success && result.action === 'showTodoListPanel') {
 				options.setShowTodoListPanel(true);
 			} else if (
@@ -965,6 +1001,19 @@ export function useCommandHandler(options: CommandHandlerOptions) {
 				// 让 <Static> 重新挂载，按新模式重绘静态区域。
 				resetTerminal(stdout);
 				options.setRemountKey(prev => prev + 1);
+			} else if (result.success && result.action === 'toggleTui') {
+				// /tui 切换经典/全屏渲染模式：setTuiMode 已通过 tuiMode 事件同步 state。
+				// 清屏 + bump remountKey 不在这里做，而是由 ChatScreen 中
+				// useFullScreen 的 onActiveChange 回调在渲染器真正进入/离开备用屏
+				// 之后统一处理（任何修改 tuiMode 的入口都生效，且无需定时器）。
+				if (result.message) {
+					const commandMessage: Message = {
+						role: 'command',
+						content: result.message,
+						commandName: commandName,
+					};
+					options.setMessages(prev => [...prev, commandMessage]);
+				}
 			} else if (result.success && result.action === 'toggleToolDisplay') {
 				// /tool-display 切换工具显示模式后，<Static> 区域中的历史工具消息
 				// 不会随 toolDisplayMode 变化自动重绘，必须强制清屏并 bump remountKey。

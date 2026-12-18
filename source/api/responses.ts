@@ -23,6 +23,10 @@ import type {
 	UsageInfo,
 } from './types.js';
 import {addProxyToFetchOptions} from '../utils/core/proxyUtils.js';
+import {
+	applyOAuthProviderHeaders,
+	refreshOAuthTokenIfNeeded,
+} from '../utils/oauth/profileStore.js';
 import {saveUsageToFile} from '../utils/core/usageLogger.js';
 import {getVersionHeader} from '../utils/core/version.js';
 import {resolveApiEndpoint} from './endpointResolver.js';
@@ -34,6 +38,10 @@ import {
 	recordChatUsage,
 	startChatSpan,
 } from '../utils/telemetry/otel.js';
+import {logger} from '../utils/core/logger.js';
+
+const log = logger.child('api:responses');
+
 export interface ResponseOptions {
 	model: string;
 	messages: ChatMessage[];
@@ -573,8 +581,7 @@ async function* parseSSEStream(
 			}
 		}
 	} catch (error) {
-		const {logger} = await import('../utils/core/logger.js');
-		logger.error('Responses API SSE stream parsing error:', {
+		log.error('Responses API SSE stream parsing error:', {
 			error: error instanceof Error ? error.message : 'Unknown error',
 			remainingBuffer: buffer.substring(0, 200),
 		});
@@ -840,16 +847,14 @@ export async function* createStreamingResponse(
 			} else {
 				// Profile not found, fallback to main config
 				config = getSnowConfig();
-				const {logger} = await import('../utils/core/logger.js');
-				logger.warn(
+				log.warn(
 					`Profile ${options.configProfile} not found, using main config`,
 				);
 			}
 		} catch (error) {
 			// If loading profile fails, fallback to main config
 			config = getSnowConfig();
-			const {logger} = await import('../utils/core/logger.js');
-			logger.warn(
+			log.warn(
 				`Failed to load profile ${options.configProfile}, using main config:`,
 				error,
 			);
@@ -920,8 +925,11 @@ export async function* createStreamingResponse(
 						!options.disableThinking && {
 							reasoning: configuredReasoning,
 						}),
-					...(config.responsesFastMode && {
-						service_tier: 'priority',
+					...(config.responsesServiceTier && {
+						service_tier:
+							config.responsesServiceTier === 'ultrafast'
+								? 'ultrafast'
+								: 'priority',
 					}),
 					text: {
 						verbosity: configuredVerbosity,
@@ -931,6 +939,11 @@ export async function* createStreamingResponse(
 					include: ['reasoning.encrypted_content'],
 					prompt_cache_key: options.prompt_cache_key,
 				};
+
+				// 最大回复令牌数 -> max_output_tokens（Responses API 的字段名）
+				if (options.max_tokens) {
+					requestPayload['max_output_tokens'] = options.max_tokens;
+				}
 
 				recordChatContent(
 					telemetry.span,
@@ -954,7 +967,10 @@ export async function* createStreamingResponse(
 					{sessionId: options.sessionId ?? options.prompt_cache_key},
 				);
 
-				const requestHeaders = {
+				// OAuth 订阅账号档案：请求前按需刷新 access token（刷新结果就地写回 config）
+				await refreshOAuthTokenIfNeeded(config);
+
+				const requestHeaders: Record<string, string> = {
 					'Content-Type': 'application/json',
 					Authorization: `Bearer ${config.apiKey}`,
 					'x-snow': getVersionHeader(),
@@ -964,6 +980,8 @@ export async function* createStreamingResponse(
 					}),
 					...customHeaders,
 				};
+				// OAuth provider 专属请求头（codex/xai 走 responses 后端需要）
+				applyOAuthProviderHeaders(config, requestHeaders);
 
 				const idleTimeoutMs = (config.streamIdleTimeoutSec ?? 180) * 1000;
 

@@ -1,4 +1,3 @@
-import {homedir} from 'os';
 import {join} from 'path';
 import {
 	readFileSync,
@@ -8,6 +7,11 @@ import {
 	unlinkSync,
 } from 'fs';
 import {readSettings, updateSettings} from './unifiedSettings.js';
+import type {OAuthProfileMetadata} from '../oauth/types.js';
+import {logger} from '../core/logger.js';
+import {getGlobalSnowDir} from '../core/snowContext.js';
+
+const log = logger.child('config.api');
 
 export type RequestMethod = 'chat' | 'responses' | 'gemini' | 'anthropic';
 export type BaseUrlMode = 'auto' | 'base' | 'endpoint';
@@ -25,6 +29,8 @@ export interface GeminiThinkingConfig {
 }
 
 export type ResponsesReasoningMode = 'standard' | 'pro';
+
+export type ResponsesServiceTier = 'fast' | 'ultrafast';
 
 export interface ResponsesReasoningConfig {
 	enabled: boolean;
@@ -59,7 +65,7 @@ export interface ApiConfig {
 	thinking?: ThinkingConfig; // Anthropic thinking configuration
 	geminiThinking?: GeminiThinkingConfig; // Gemini thinking configuration
 	responsesReasoning?: ResponsesReasoningConfig; // Responses API reasoning configuration
-	responsesFastMode?: boolean; // Responses API fast mode (service_tier: "priority")
+	responsesServiceTier?: ResponsesServiceTier; // Responses API service tier: 'fast' -> "priority", 'ultrafast' -> "ultrafast"; undefined = not sent
 	// Responses API WebSocket 模式：用 WebSocket 长连接替代 HTTP + SSE（默认关闭）
 	responsesWebSocket?: boolean;
 	responsesVerbosity?: 'low' | 'medium' | 'high'; // Responses API text verbosity (default: medium)
@@ -86,18 +92,54 @@ export interface ApiConfig {
 	maxRetries?: number;
 	// API 请求重试间隔 (单位: ms, 默认: 3000)
 	retryDelayMs?: number;
+	// OAuth 订阅账号登录元数据（由 /oauth 登录生成；存在时请求会自动刷新 token 并注入 provider 请求头）
+	oauth?: OAuthProfileMetadata;
+}
+
+/**
+ * 自定义 API 类型 MCP 的接口参数（与 Snow APP 的接口定义保持一致）。
+ */
+export interface MCPServerApiParam {
+	name?: string;
+	type?: string; // string | number | integer | boolean | object | array
+	required?: boolean;
+	description?: string;
+	location?: string; // query | path | header | body
+	defaultValue?: string;
+}
+
+/**
+ * 自定义 API 类型 MCP 的单个接口定义。
+ * 每个接口会被暴露为一个 MCP 工具，工具名取 `name`（缺省为 endpoint_<序号>）。
+ */
+export interface MCPServerApiEndpoint {
+	name?: string;
+	description?: string;
+	method?: string; // GET | POST | PUT | PATCH | DELETE | HEAD | OPTIONS
+	path?: string; // 相对 Base URL 的路径，支持 {{param}} 占位符
+	headers?: Record<string, unknown>;
+	params?: MCPServerApiParam[];
+	bodyType?: string; // none | json | form | multipart | raw
+	bodyTemplate?: string;
+	rawContentType?: string;
 }
 
 export interface MCPServer {
-	type?: 'http' | 'stdio' | 'local'; // 传输类型，未指定时根据 url/command 自动推断。'local' 是 'stdio' 的别名
+	type?: 'http' | 'stdio' | 'local' | 'sse' | 'api'; // 传输类型，未指定时根据 url/command 自动推断。'local' 是 'stdio' 的别名；'api' 为自定义 API
 	url?: string;
 	command?: string;
-	args?: string[];
+	// stdio 的命令参数；'api' 类型时也可能是 {cookies, endpoints} 规格对象（Snow APP 同步格式）
+	args?: string[] | Record<string, unknown> | string;
 	env?: Record<string, string>; // 环境变量
 	environment?: Record<string, string>; // 环境变量的别名，与 env 等价
 	headers?: Record<string, string>; // HTTP 请求头
+	cookies?: Record<string, unknown>; // 'api' 类型的公共 Cookie
+	endpoints?: MCPServerApiEndpoint[]; // 'api' 类型的接口定义
 	enabled?: boolean; // 是否启用该MCP服务，默认为true
 	timeout?: number; // 工具调用超时时间（毫秒），默认 1200000 (20分钟)
+	// 远程 HTTP 服务是否启用 OAuth 2.1 授权（与 Snow APP 的 oauth 开关一致）；
+	// 开启后连接自动携带并刷新 Bearer 令牌，未授权时在 /mcp 面板按 A 发起浏览器授权
+	oauth?: boolean;
 }
 
 export interface MCPConfig {
@@ -223,25 +265,30 @@ const DEFAULT_MCP_CONFIG: MCPConfig = {
  * 默认 ~/.snow；若设置了 SNOW_CONFIG_DIR（测试/多环境隔离用）则以其为准。
  */
 export function resolveSnowConfigDir(): string {
-	const override = process.env['SNOW_CONFIG_DIR']?.trim();
-	return override ? override : join(homedir(), '.snow');
+	return getGlobalSnowDir().native;
 }
 
-const CONFIG_DIR = resolveSnowConfigDir();
-const PROXY_CONFIG_FILE = join(CONFIG_DIR, 'proxy-config.json');
+export function getSnowConfigDir(): string {
+	return resolveSnowConfigDir();
+}
 
-const SYSTEM_PROMPT_FILE = join(CONFIG_DIR, 'system-prompt.txt'); // 旧版本，保留用于迁移
-const SYSTEM_PROMPT_JSON_FILE = join(CONFIG_DIR, 'system-prompt.json'); // 新版本
-const CUSTOM_HEADERS_FILE = join(CONFIG_DIR, 'custom-headers.json');
-export const STATUSLINE_HOOKS_DIR = join(CONFIG_DIR, 'plugin', 'statusline');
-export const SEARCH_ENGINES_DIR = join(CONFIG_DIR, 'plugin', 'search_engines');
+export function getSnowConfigFilePath(): string {
+	return join(resolveSnowConfigDir(), 'config.json');
+}
+
+const SYSTEM_PROMPT_FILE = join(resolveSnowConfigDir(), 'system-prompt.txt');
+const SYSTEM_PROMPT_JSON_FILE = join(resolveSnowConfigDir(), 'system-prompt.json');
+const CUSTOM_HEADERS_FILE = join(resolveSnowConfigDir(), 'custom-headers.json');
+
+export const STATUSLINE_HOOKS_DIR = join(resolveSnowConfigDir(), 'plugin', 'statusline');
+export const SEARCH_ENGINES_DIR = join(resolveSnowConfigDir(), 'plugin', 'search_engines');
 export const CUSTOM_HEADERS_PLUGIN_DIR = join(
-	CONFIG_DIR,
+	resolveSnowConfigDir(),
 	'plugin',
 	'custom_headers',
 );
-export const GAMES_PLUGIN_DIR = join(CONFIG_DIR, 'plugin', 'games');
-export const ANYPANEL_PLUGIN_DIR = join(CONFIG_DIR, 'plugin', 'anypanel');
+export const GAMES_PLUGIN_DIR = join(resolveSnowConfigDir(), 'plugin', 'games');
+export const ANYPANEL_PLUGIN_DIR = join(resolveSnowConfigDir(), 'plugin', 'anypanel');
 
 export type MCPConfigScope = 'global' | 'project';
 
@@ -250,7 +297,7 @@ export type MCPConfigScope = 'global' | 'project';
  * `mcpServers` inside this file (previously a standalone `~/.snow/mcp-config.json`).
  */
 export function getGlobalMCPConfigFilePath(): string {
-	return join(CONFIG_DIR, 'settings.json');
+	return join(resolveSnowConfigDir(), 'settings.json');
 }
 
 /**
@@ -258,18 +305,18 @@ export function getGlobalMCPConfigFilePath(): string {
  */
 function migrateProxyConfigToNewFile(legacyProxy: any): void {
 	try {
-		if (!existsSync(PROXY_CONFIG_FILE)) {
+		const proxyConfigFile = join(resolveSnowConfigDir(), 'proxy-config.json');
+		if (!existsSync(proxyConfigFile)) {
 			const proxyConfig = {
 				enabled: legacyProxy.enabled ?? false,
 				port: legacyProxy.port ?? 7890,
 				browserPath: legacyProxy.browserPath,
 			};
 			writeFileSync(
-				PROXY_CONFIG_FILE,
+				proxyConfigFile,
 				JSON.stringify(proxyConfig, null, 2),
 				'utf8',
 			);
-			//console.log('✅ Migrated proxy config to proxy-config.json');
 		}
 	} catch (error) {
 		console.error('Failed to migrate proxy config:', error);
@@ -293,11 +340,29 @@ function normalizeRequestMethod(method: unknown): RequestMethod {
 	return DEFAULT_CONFIG.snowcfg.requestMethod;
 }
 
-const CONFIG_FILE = join(CONFIG_DIR, 'config.json');
+/**
+ * 归一化 Responses service tier。
+ * 兼容旧版 responsesFastMode(boolean): true 迁移为 'fast'。
+ */
+export function normalizeResponsesServiceTier(
+	value: unknown,
+	legacyFastMode?: unknown,
+): ResponsesServiceTier | undefined {
+	if (value === 'fast' || value === 'ultrafast') {
+		return value;
+	}
+
+	if (legacyFastMode === true) {
+		return 'fast';
+	}
+
+	return undefined;
+}
 
 function ensureConfigDirectory(): void {
-	if (!existsSync(CONFIG_DIR)) {
-		mkdirSync(CONFIG_DIR, {recursive: true});
+	const dir = resolveSnowConfigDir();
+	if (!existsSync(dir)) {
+		mkdirSync(dir, {recursive: true});
 	}
 }
 
@@ -318,14 +383,15 @@ export function loadConfig(): AppConfig {
 
 	ensureConfigDirectory();
 
-	if (!existsSync(CONFIG_FILE)) {
+	const configFilePath = getSnowConfigFilePath();
+	if (!existsSync(configFilePath)) {
 		saveConfig(DEFAULT_CONFIG);
 		configCache = DEFAULT_CONFIG;
 		return DEFAULT_CONFIG;
 	}
 
 	try {
-		const configData = readFileSync(CONFIG_FILE, 'utf8');
+		const configData = readFileSync(configFilePath, 'utf8');
 		const parsedConfig = JSON.parse(configData) as Partial<AppConfig> & {
 			mcp?: unknown;
 			proxy?: unknown;
@@ -367,6 +433,15 @@ export function loadConfig(): AppConfig {
 				retryDelayMs: DEFAULT_RETRY_DELAY_MS,
 			};
 		}
+
+		// 迁移旧版 responsesFastMode(boolean) -> responsesServiceTier
+		const legacyResponsesFastMode = (configWithoutMcp.snowcfg as any)
+			?.responsesFastMode;
+		apiConfig.responsesServiceTier = normalizeResponsesServiceTier(
+			apiConfig.responsesServiceTier,
+			legacyResponsesFastMode,
+		);
+		delete (apiConfig as any)['responsesFastMode'];
 
 		const mergedConfig: AppConfig = {
 			...DEFAULT_CONFIG,
@@ -413,7 +488,7 @@ export function saveConfig(config: AppConfig): void {
 
 	try {
 		const configData = JSON.stringify(config, null, 2);
-		writeFileSync(CONFIG_FILE, configData, 'utf8');
+		writeFileSync(getSnowConfigFilePath(), configData, 'utf8');
 		// 清除缓存，下次加载时会重新读取
 		configCache = null;
 	} catch (error) {
@@ -484,8 +559,9 @@ export async function updateSnowConfig(
 		if (activeProfileName) {
 			activeProfileConfig = loadProfile(activeProfileName);
 		}
-	} catch {
+	} catch (error) {
 		// Profiles system not available yet (during initialization), skip sync
+		log.debug('updateSnowConfig profiles system not available, skipping sync', {error});
 	}
 
 	const currentConfig = activeProfileConfig ?? loadConfig();
@@ -504,8 +580,9 @@ export async function updateSnowConfig(
 			saveProfile(activeProfileName, updatedConfig);
 			// Clear all agent caches to ensure they reload with new configuration
 			clearAllAgentCaches();
-		} catch {
+		} catch (error) {
 			// Profiles system not available yet (during initialization), skip sync
+			log.debug('updateSnowConfig profile save failed, skipping sync', {error, activeProfileName});
 		}
 	}
 }
@@ -630,8 +707,47 @@ export function getMCPConfigByScope(scope: MCPConfigScope): MCPConfig {
 	return scope === 'project' ? getProjectMCPConfig() : getGlobalMCPConfig();
 }
 
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+	!!value && typeof value === 'object' && !Array.isArray(value);
+
+/**
+ * 解析 'api' 类型服务的接口规格候选值。
+ * Snow APP 会把规格序列化为 `{cookies, endpoints}`（可能存在于 `args`，
+ * 可能是对象或 JSON 字符串），这里做兼容解析。
+ */
+function parseMCPServerApiSpec(
+	value: unknown,
+): Record<string, unknown> | null {
+	if (typeof value === 'string') {
+		try {
+			const parsed: unknown = JSON.parse(value);
+			return isPlainRecord(parsed) ? parsed : null;
+		} catch {
+			return null;
+		}
+	}
+
+	return isPlainRecord(value) ? value : null;
+}
+
+/** 统计 'api' 类型服务定义的接口数量（兼容顶层 endpoints 与 args 规格） */
+function countMCPServerApiEndpoints(server: MCPServer): number {
+	const fromTopLevel = Array.isArray(server.endpoints)
+		? server.endpoints.length
+		: 0;
+	if (fromTopLevel > 0) {
+		return fromTopLevel;
+	}
+
+	const spec = parseMCPServerApiSpec(server.args);
+	return spec && Array.isArray(spec['endpoints'])
+		? spec['endpoints'].length
+		: 0;
+}
+
 export function validateMCPConfig(config: Partial<MCPConfig>): string[] {
 	const errors: string[] = [];
+	const supportedTypes = new Set(['http', 'stdio', 'local', 'sse', 'api']);
 
 	if (config.mcpServers) {
 		Object.entries(config.mcpServers).forEach(([name, server]) => {
@@ -641,8 +757,7 @@ export function validateMCPConfig(config: Partial<MCPConfig>): string[] {
 
 			if (
 				server.type !== undefined &&
-				server.type !== 'http' &&
-				server.type !== 'stdio'
+				!supportedTypes.has(server.type)
 			) {
 				errors.push(`Server "${name}" has unsupported type "${server.type}"`);
 			}
@@ -653,6 +768,16 @@ export function validateMCPConfig(config: Partial<MCPConfig>): string[] {
 
 			if (server.type === 'stdio' && !server.command) {
 				errors.push(`Stdio server "${name}" must have a command`);
+			}
+
+			if (server.type === 'api') {
+				if (!server.url) {
+					errors.push(`API server "${name}" must have a URL`);
+				}
+
+				if (countMCPServerApiEndpoints(server) === 0) {
+					errors.push(`API server "${name}" must define at least one endpoint`);
+				}
 			}
 
 			if (server.url && !isValidUrl(server.url)) {

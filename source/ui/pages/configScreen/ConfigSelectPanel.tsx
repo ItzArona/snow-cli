@@ -39,6 +39,8 @@ export default function ConfigSelectPanel({state}: Props) {
 		setResponsesReasoningMode,
 		responsesVerbosity,
 		setResponsesVerbosity,
+		responsesServiceTier,
+		setResponsesServiceTier,
 		anthropicSpeed,
 		setAnthropicSpeed,
 		chatReasoningEffort,
@@ -46,6 +48,8 @@ export default function ConfigSelectPanel({state}: Props) {
 		getCustomHeadersSchemeSelectItems,
 		getCustomHeadersSchemeSelectedValue,
 		applyCustomHeadersSchemeSelectValue,
+		terminalShell,
+		setTerminalShell,
 	} = state;
 
 	const getFieldLabel = () => {
@@ -78,10 +82,14 @@ export default function ConfigSelectPanel({state}: Props) {
 				return t.configScreen.responsesReasoningMode.replace(':', '');
 			case 'responsesVerbosity':
 				return t.configScreen.responsesVerbosity.replace(':', '');
+			case 'responsesServiceTier':
+				return t.configScreen.responsesServiceTier.replace(':', '');
 			case 'anthropicSpeed':
 				return t.configScreen.anthropicSpeed.replace(':', '');
 			case 'chatReasoningEffort':
 				return t.configScreen.chatReasoningEffort.replace(':', '');
+			case 'terminalShell':
+				return t.configScreen?.terminalShell?.replace(':', '') || 'Terminal Shell';
 			case 'systemPromptId':
 				return t.configScreen.systemPrompt;
 			case 'customHeadersSchemeId':
@@ -126,6 +134,28 @@ export default function ConfigSelectPanel({state}: Props) {
 						isFocused={true}
 						onSelect={item => {
 							setBaseUrlMode(item.value as BaseUrlMode);
+							setIsEditing(false);
+						}}
+					/>
+				)}
+				{currentField === 'terminalShell' && (
+					<ScrollableSelectInput
+						items={[
+							{label: 'auto (Default / Detected)', value: 'auto'},
+							{label: 'pwsh (PowerShell 7+)', value: 'pwsh'},
+							{label: 'powershell (Windows PowerShell 5.1)', value: 'powershell'},
+							{label: 'cmd (Command Prompt)', value: 'cmd'},
+							{label: 'git-bash (Git Bash / MSYS)', value: 'git-bash'},
+						]}
+						initialIndex={Math.max(
+							0,
+							['auto', 'pwsh', 'powershell', 'cmd', 'git-bash'].indexOf(
+								terminalShell,
+							),
+						)}
+						isFocused={true}
+						onSelect={item => {
+							setTerminalShell(item.value);
 							setIsEditing(false);
 						}}
 					/>
@@ -360,6 +390,40 @@ export default function ConfigSelectPanel({state}: Props) {
 								item.value === '__NONE__'
 									? undefined
 									: (item.value as 'fast' | 'standard'),
+							);
+							setIsEditing(false);
+						}}
+					/>
+				)}
+				{currentField === 'responsesServiceTier' && (
+					<ScrollableSelectInput
+						items={[
+							{
+								label: t.configScreen.responsesServiceTierNotUsed,
+								value: '__NONE__',
+							},
+							{
+								label: t.configScreen.responsesServiceTierFast,
+								value: 'fast',
+							},
+							{
+								label: t.configScreen.responsesServiceTierUltrafast,
+								value: 'ultrafast',
+							},
+						]}
+						initialIndex={
+							responsesServiceTier === 'fast'
+								? 1
+								: responsesServiceTier === 'ultrafast'
+								? 2
+								: 0
+						}
+						isFocused={true}
+						onSelect={item => {
+							setResponsesServiceTier(
+								item.value === '__NONE__'
+									? undefined
+									: (item.value as 'fast' | 'ultrafast'),
 							);
 							setIsEditing(false);
 						}}

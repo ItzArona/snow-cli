@@ -12,9 +12,14 @@ import TodoTree from '../special/TodoTree.js';
 import type {TodoItem} from '../../../mcp/types/todo.types.js';
 import {sessionManager} from '../../../utils/session/sessionManager.js';
 import {todoEvents} from '../../../utils/events/todoEvents.js';
+import {
+	selectionCopyEvents,
+	type SelectionCopyResult,
+} from '../../../utils/events/selectionCopyEvents.js';
 import {getTodoService} from '../../../utils/execution/mcpToolsManager.js';
-import {connectionManager} from '../../../utils/connection/ConnectionManager.js';
 import {CompanionSprite} from '../../../buddy/CompanionSprite.js';
+import type {ActiveBusyKind} from './statusVerbs.js';
+import type {ToolCorrectionStatusEvent} from '../../../utils/execution/toolCorrection.js';
 
 const ReviewCommitPanel = lazy(() => import('../panels/ReviewCommitPanel.js'));
 import type {ReviewCommitSelection} from '../panels/ReviewCommitPanel.js';
@@ -194,6 +199,14 @@ type ChatFooterProps = {
 	elapsedSeconds: number;
 	currentModel?: string | null;
 	compressBlockToast?: string | null;
+	toolCorrectionStatus?: ToolCorrectionStatusEvent | null;
+	/**
+	 * Issue #215：非流式 busy 态分类（无专属面板的后台终端/后台进程/压缩无面板等），
+	 * 用于把 ❆ 行扩展为覆盖全量 busy 的常驻动画指示；空闲时为 'idle'。
+	 */
+	busyKind?: ActiveBusyKind | 'idle';
+	/** Issue #215：非流式 busy 态已持续秒数，用于常驻 elapsed 显示。 */
+	busyElapsedSeconds?: number;
 };
 
 const ChatFooter = React.memo(function ChatFooter(props: ChatFooterProps) {
@@ -201,28 +214,11 @@ const ChatFooter = React.memo(function ChatFooter(props: ChatFooterProps) {
 	const [todos, setTodos] = useState<TodoItem[]>([]);
 	const [showTodos, setShowTodos] = useState(false);
 
-	// 实例连接状态
-	const [connectionStatus, setConnectionStatus] = useState<
-		'disconnected' | 'connecting' | 'connected' | 'reconnecting'
-	>('disconnected');
-	const [connectionInstanceName, setConnectionInstanceName] =
-		useState<string>('');
 	const [copyStatusMessage, setCopyStatusMessage] = useState<{
 		text: string;
 		isError?: boolean;
 		timestamp: number;
 	} | null>(null);
-
-	// 订阅连接状态变化
-	useEffect(() => {
-		const unsubscribe = connectionManager.onStatusChange(state => {
-			setConnectionStatus(state.status);
-			if (state.instanceName) {
-				setConnectionInstanceName(state.instanceName);
-			}
-		});
-		return unsubscribe;
-	}, []);
 
 	// 使用事件监听 TODO 更新，替代轮询；同时监听当前会话切换，避免压缩后仍绑定旧会话 ID。
 	useEffect(() => {
@@ -316,6 +312,31 @@ const ChatFooter = React.memo(function ChatFooter(props: ChatFooterProps) {
 		};
 	}, [copyStatusMessage]);
 
+	// 全屏 TUI 鼠标拖拽选中消息后自动复制，复用状态栏的复制提示。
+	useEffect(() => {
+		const handleSelectionCopy = (result: SelectionCopyResult) => {
+			setCopyStatusMessage(
+				result.success
+					? {
+							text: `✔ ${t.chatScreen.selectionCopySuccess}`,
+							timestamp: Date.now(),
+					  }
+					: {
+							text: `✖ ${t.chatScreen.selectionCopyFailedPrefix}: ${
+								result.error ?? 'Unknown error'
+							}`,
+							isError: true,
+							timestamp: Date.now(),
+					  },
+			);
+		};
+
+		selectionCopyEvents.onCopyResult(handleSelectionCopy);
+		return () => {
+			selectionCopyEvents.offCopyResult(handleSelectionCopy);
+		};
+	}, [t]);
+
 	// 统一处理：ChatFooter 内部会把 ChatInput 替换为 ReviewCommitPanel / IdeSelectPanel
 	// 这两类面板（见下方条件渲染）。这些面板打开时 footer 整体仍在渲染，
 	// ChatScreen 的 shouldShowFooter 侧通用逻辑覆盖不到，需要在此清空 draft，
@@ -332,7 +353,11 @@ const ChatFooter = React.memo(function ChatFooter(props: ChatFooterProps) {
 	}, [props.showReviewCommitPanel, props.showIdeSelectPanel, props.showDiffReviewPanel, props.showSkillsListPanel]);
 
 	return (
-		<>
+		// Bottom dock. flexShrink={0} keeps the footer at its natural height so
+		// in full-screen mode the conversation area (flexGrow + flexBasis 0)
+		// absorbs all remaining space and the input stays pinned to the bottom
+		// edge instead of being squeezed / pushed by conversation content.
+		<Box flexDirection="column" flexShrink={0}>
 			{!props.showReviewCommitPanel &&
 				!props.showIdeSelectPanel &&
 				!props.showDiffReviewPanel &&
@@ -358,6 +383,8 @@ const ChatFooter = React.memo(function ChatFooter(props: ChatFooterProps) {
 							elapsedSeconds={props.elapsedSeconds}
 							currentModel={props.currentModel}
 							teamMode={props.teamMode}
+							busyKind={props.busyKind}
+							busyElapsedSeconds={props.busyElapsedSeconds}
 						/>
 
 						{showTodos && todos.length > 0 && (
@@ -450,8 +477,6 @@ const ChatFooter = React.memo(function ChatFooter(props: ChatFooterProps) {
 							telemetryEnabled={props.telemetryEnabled}
 							vscodeConnectionStatus={props.vscodeConnectionStatus}
 							editorContext={props.editorContext}
-							connectionStatus={connectionStatus}
-							connectionInstanceName={connectionInstanceName}
 							contextUsage={props.contextUsage}
 							codebaseIndexing={props.codebaseIndexing}
 							codebaseProgress={props.codebaseProgress}
@@ -460,6 +485,7 @@ const ChatFooter = React.memo(function ChatFooter(props: ChatFooterProps) {
 							copyStatusMessage={copyStatusMessage}
 							currentProfileName={props.currentProfileName}
 							compressBlockToast={props.compressBlockToast}
+							toolCorrectionStatus={props.toolCorrectionStatus}
 						/>
 
 						{props.showBackgroundPanel && (
@@ -538,7 +564,7 @@ const ChatFooter = React.memo(function ChatFooter(props: ChatFooterProps) {
 					/>
 				</Suspense>
 			)}
-		</>
+		</Box>
 	);
 });
 

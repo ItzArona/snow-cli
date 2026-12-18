@@ -5,6 +5,9 @@ import {fileURLToPath} from 'node:url';
 
 import {getConversationContext} from '../codebase/conversationContext.js';
 import type {ChatMessage} from '../../api/chat.js';
+import {logger} from '../core/logger.js';
+
+const log = logger.child('execution:agentChildProcess');
 import {buildSessionIdentityEnv} from './sessionIdentityEnv.js';
 import {
 	getChildAgentBoundary,
@@ -125,6 +128,11 @@ interface RunAgentChildProcessOptions<T = unknown> {
 	 * shutdowns where the child simply didn't finish cleanup before SIGTERM.
 	 */
 	abortResult?: T;
+	/**
+	 * Invoked with the child process id right after `fork()`, so callers can
+	 * associate the OS process with a logical agent instance (task manager).
+	 */
+	onChildSpawned?: (pid: number) => void;
 }
 
 function buildChildPayloadWithConversationContext<T extends AgentChildPayload>(
@@ -196,7 +204,8 @@ function safeSend(child: ChildProcess, message: any): boolean {
 	try {
 		child.send(message);
 		return true;
-	} catch {
+	} catch (error) {
+		log.debug('Failed to send IPC message to child process', {error});
 		return false;
 	}
 }
@@ -295,12 +304,21 @@ async function handleChildRequest(
 	try {
 		switch (message.kind) {
 			case 'toolConfirmation': {
-				const result = options.requestToolConfirmation
-					? await options.requestToolConfirmation(
-							message.payload.toolName,
-							message.payload.toolArgs,
-					  )
-					: 'approve';
+				// fail-closed：父进程没有提供确认回调时拒绝执行，
+				// 避免子 Agent 绕过审批直接运行敏感工具。
+				if (!options.requestToolConfirmation) {
+					log.debug(
+						'Rejecting child-process tool confirmation because no confirmation callback is available',
+						{toolName: message.payload.toolName},
+					);
+					reply({ok: true, value: 'reject'});
+					break;
+				}
+
+				const result = await options.requestToolConfirmation(
+					message.payload.toolName,
+					message.payload.toolArgs,
+				);
 				reply({ok: true, value: result});
 				break;
 			}
@@ -372,6 +390,10 @@ async function runAgentChildProcess<T>(
 		stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
 		execArgv: process.execArgv.filter(arg => !arg.startsWith('--inspect')),
 	});
+
+	if (child.pid && options.onChildSpawned) {
+		options.onChildSpawned(child.pid);
+	}
 
 	let stderr = '';
 	let settled = false;
@@ -518,6 +540,11 @@ export async function executeSubAgentInChildProcess(
 		addToAlwaysApproved,
 		requestUserQuestion,
 		messagePump: createSubAgentMessagePump(instanceId),
+		onChildSpawned: pid => {
+			if (instanceId) {
+				runningSubAgentTracker.setPid(instanceId, pid);
+			}
+		},
 		abortErrorMessage: 'Sub-agent execution aborted',
 	});
 }
@@ -556,6 +583,7 @@ export async function executeTeammateInChildProcess(
 		addToAlwaysApproved: options.addToAlwaysApproved,
 		requestUserQuestion: options.requestUserQuestion,
 		messagePump: createTeammateMessagePump(instanceId),
+		onChildSpawned: pid => teamTracker.setPid(instanceId, pid),
 		abortErrorMessage: 'Teammate execution aborted',
 		abortResult: {
 			success: true,

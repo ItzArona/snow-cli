@@ -44,11 +44,13 @@ export function useChatScreenCommands(workingDirectory: string) {
 			import('../../../utils/commands/backend.js'),
 			import('../../../utils/commands/loop.js'),
 			import('../../../utils/commands/models.js'),
+			import('../../../utils/commands/oauth.js'),
 			import('../../../utils/commands/telemetry.js'),
 			import('../../../utils/commands/subagentDepth.js'),
 			import('../../../utils/commands/worktree.js'),
 			import('../../../utils/commands/newPrompt.js'),
 			import('../../../utils/commands/autoformat.js'),
+			import('../../../utils/commands/toolCorrection.js'),
 			import('../../../utils/commands/toolsearch.js'),
 			import('../../../utils/commands/ultraTodo.js'),
 			import('../../../utils/commands/hybridCompress.js'),
@@ -63,6 +65,8 @@ export function useChatScreenCommands(workingDirectory: string) {
 			import('../../../utils/commands/thinkDisplay.js'),
 			import('../../../utils/commands/speedometer.js'),
 			import('../../../utils/commands/interrupt.js'),
+			import('../../../utils/commands/taskmanager.js'),
+			import('../../../utils/commands/connect.js'),
 		])
 			.then(async () => {
 				await registerCustomCommands(workingDirectory);

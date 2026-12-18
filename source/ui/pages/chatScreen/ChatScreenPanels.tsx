@@ -22,6 +22,7 @@ import type {
 } from '../../../hooks/ui/usePanelState.js';
 import PixelEditorScreen from '../PixelEditorScreen.js';
 import GamesScreen from '../GamesScreen.js';
+import ConnectScreen from '../ConnectScreen.js';
 import AnyPanelScreen from '../AnyPanelScreen.js';
 const PermissionsPanel = lazy(
 	() => import('../../components/panels/PermissionsPanel.js'),
@@ -36,11 +37,13 @@ const ProfileEditPanel = lazy(
 	() => import('../../components/panels/ProfileEditPanel.js'),
 );
 const TaskManagerScreen = lazy(() => import('../TaskManagerScreen.js'));
+const ResourceManagerScreen = lazy(() => import('../ResourceManagerScreen.js'));
 const ModelsPanel = lazy(() =>
 	import('../../components/panels/ModelsPanel.js').then(m => ({
 		default: m.ModelsPanel,
 	})),
 );
+const OAuthPanel = lazy(() => import('../../components/panels/OAuthPanel.js'));
 
 type SnapshotState = {
 	snapshotFileCount: Map<number, number>;
@@ -133,10 +136,8 @@ export default function ChatScreenPanels({
 				showWorkingDirPanel={panelState.showWorkingDirPanel}
 				showCleanupPanel={panelState.showCleanupPanel}
 				showBranchPanel={panelState.showBranchPanel}
-				showConnectionPanel={panelState.showConnectionPanel}
 				showTelemetryPanel={panelState.showTelemetryPanel}
 				showTodoListPanel={panelState.showTodoListPanel}
-				connectionPanelApiUrl={panelState.connectionPanelApiUrl}
 				setShowSessionPanel={panelState.setShowSessionPanel}
 				setShowGoalSessionPanel={panelState.setShowGoalSessionPanel}
 				setShowMcpPanel={panelState.setShowMcpPanel}
@@ -152,7 +153,6 @@ export default function ChatScreenPanels({
 				setShowWorkingDirPanel={panelState.setShowWorkingDirPanel}
 				setShowCleanupPanel={panelState.setShowCleanupPanel}
 				setShowBranchPanel={panelState.setShowBranchPanel}
-				setShowConnectionPanel={panelState.setShowConnectionPanel}
 				setShowTelemetryPanel={panelState.setShowTelemetryPanel}
 				setShowTodoListPanel={panelState.setShowTodoListPanel}
 				handleSessionPanelSelect={handleSessionPanelSelect}
@@ -515,6 +515,14 @@ export default function ChatScreenPanels({
 					/>
 				</Box>
 			)}
+			{panelState.showConnectPanel && (
+				<Box paddingX={1} flexDirection="column" width={terminalWidth}>
+					<ConnectScreen
+						onBack={() => panelState.setShowConnectPanel(false)}
+						terminalWidth={terminalWidth}
+					/>
+				</Box>
+			)}
 			{showAnyPanel && activeAnyPanelPluginId && (
 				<Box paddingX={1} flexDirection="column" width={terminalWidth}>
 					<AnyPanelScreen
@@ -556,6 +564,25 @@ export default function ChatScreenPanels({
 				</Box>
 			)}
 
+			{panelState.showResourceManagerPanel && (
+				<Box paddingX={1} flexDirection="column" width={terminalWidth}>
+					<Suspense
+						fallback={
+							<Box>
+								<Text>
+									<Spinner type="dots" /> Loading...
+								</Text>
+							</Box>
+						}
+					>
+						<ResourceManagerScreen
+							onBack={() => panelState.setShowResourceManagerPanel(false)}
+							terminalWidth={terminalWidth}
+						/>
+					</Suspense>
+				</Box>
+			)}
+
 			{panelState.showModelsPanel && (
 				<Box paddingX={1} flexDirection="column" width={terminalWidth}>
 					<Suspense
@@ -572,6 +599,41 @@ export default function ChatScreenPanels({
 							basicModel={modelsPanelBasicModel}
 							visible={panelState.showModelsPanel}
 							onClose={() => panelState.setShowModelsPanel(false)}
+						/>
+					</Suspense>
+				</Box>
+			)}
+
+			{/* OAuthPanel：/oauth 订阅账号登录（4 种登录方式） */}
+			{panelState.showOAuthPanel && (
+				<Box paddingX={1} flexDirection="column" width={terminalWidth}>
+					<Suspense
+						fallback={
+							<Box>
+								<Text>
+									<Spinner type="dots" /> Loading...
+								</Text>
+							</Box>
+						}
+					>
+						<OAuthPanel
+							visible={panelState.showOAuthPanel}
+							onClose={() => panelState.setShowOAuthPanel(false)}
+							onActivated={profileName => {
+								// 切换已落盘且运行期缓存已重置：刷新界面上的当前配置名
+								// （状态栏/配置面板高亮），并在会话中留一条结果记录
+								panelState.refreshCurrentProfileName();
+								const template =
+									t.oauthPanel?.activatedMessage ??
+									'Activated profile: {profile}';
+								const content = template.replace('{profile}', profileName);
+								const activatedMessage: Message = {
+									role: 'command',
+									content,
+									commandName: 'oauth',
+								};
+								setMessages(prev => [...prev, activatedMessage]);
+							}}
 						/>
 					</Suspense>
 				</Box>

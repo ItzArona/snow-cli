@@ -82,10 +82,19 @@ function loadSource<T>(
 		},
 	});
 	const module = {exports: {}};
+	const defaultLogger: Record<string, unknown> = {
+		log() {},
+		info() {},
+		warn() {},
+		error() {},
+		debug() {},
+	};
+	defaultLogger['child'] = () => defaultLogger;
 	runInNewContext(compiled.outputText, {
 		module,
 		exports: module.exports,
 		console: {log() {}, warn() {}, error() {}},
+		logger: defaultLogger,
 		setTimeout,
 		mockImport: async (specifier: string) => {
 			throw new Error(`Unexpected import: ${specifier}`);

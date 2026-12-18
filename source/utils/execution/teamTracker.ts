@@ -5,6 +5,10 @@
  * and task status integration.
  */
 
+import {logger} from '../core/logger.js';
+
+const log = logger.child('execution:teamTracker');
+
 export interface TeammateMessage {
 	fromInstanceId: string;
 	fromMemberId: string;
@@ -23,6 +27,12 @@ export interface RunningTeammate {
 	prompt: string;
 	startedAt: Date;
 	currentTaskId?: string;
+	/**
+	 * OS process id of the forked child process running this teammate.
+	 * Undefined for in-process runs. Used by the task manager to sample
+	 * per-process CPU / memory usage.
+	 */
+	pid?: number;
 }
 
 export interface TeammateResult {
@@ -149,7 +159,8 @@ class TeamTracker {
 		for (const controller of this.teammateAbortControllers.values()) {
 			try {
 				controller.abort();
-			} catch {
+			} catch (error) {
+				log.debug('Failed to abort teammate controller', {error});
 				/* noop */
 			}
 		}
@@ -196,6 +207,20 @@ class TeamTracker {
 
 	isRunning(instanceId: string): boolean {
 		return this.teammates.has(instanceId);
+	}
+
+	/**
+	 * Attach the OS process id of the forked child process to a running teammate.
+	 * Called right after `fork()` so the task manager can sample resource usage.
+	 */
+	setPid(instanceId: string, pid: number): void {
+		const teammate = this.teammates.get(instanceId);
+		if (!teammate) {
+			return;
+		}
+		teammate.pid = pid;
+		this.rebuildSnapshot();
+		this.notifyListeners();
 	}
 
 	getTeammate(instanceId: string): RunningTeammate | undefined {
@@ -540,7 +565,8 @@ class TeamTracker {
 		for (const listener of this.listeners) {
 			try {
 				listener();
-			} catch {
+			} catch (error) {
+				log.debug('Error in teamTracker listener callback', {error});
 				// Ignore listener errors
 			}
 		}
@@ -550,7 +576,11 @@ class TeamTracker {
 		for (const listener of this.messageListeners) {
 			try {
 				listener(event);
-			} catch {
+			} catch (error) {
+				log.debug('Error in teamTracker messageListener callback', {
+					event,
+					error,
+				});
 				// Ignore listener errors
 			}
 		}

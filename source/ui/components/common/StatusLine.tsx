@@ -14,6 +14,9 @@ import {
 import {readSettings} from '../../../utils/config/unifiedSettings.js';
 import {configEvents} from '../../../utils/config/configEvents.js';
 import {useStatusLineHookItems} from './statusline/useStatusLineHooks.js';
+import {logger} from '../../../utils/core/logger.js';
+
+const log = logger.child('ui:StatusLine');
 import {BUILTIN_STATUSLINE_IDS} from './statusline/builtinIds.js';
 import {
 	tpsTracker,
@@ -21,7 +24,6 @@ import {
 	getTpsTrackerSnapshot,
 } from '../../../hooks/conversation/core/tpsTracker.js';
 import type {
-	BackendConnectionStatus,
 	StatusLineCodebaseProgress,
 	StatusLineContextUsage,
 	StatusLineContextWindowMetrics,
@@ -32,6 +34,7 @@ import type {
 	VSCodeConnectionStatus,
 } from './statusline/types.js';
 import {GradientText} from './statusline/GradientText.js';
+import type {ToolCorrectionStatusEvent} from '../../../utils/execution/toolCorrection.js';
 
 const MEMORY_REFRESH_INTERVAL_MS = 5000;
 const PROCESS_MEMORY_COMMAND_TIMEOUT_MS = 1500;
@@ -142,7 +145,11 @@ async function getWindowsProcessMemoryUsageMb(): Promise<number | undefined> {
 			if (memoryUsageMb !== undefined) {
 				return memoryUsageMb;
 			}
-		} catch {}
+		} catch (e) {
+			log.debug('Failed to get Windows process memory usage', {
+				error: e instanceof Error ? e.message : String(e),
+			});
+		}
 	}
 
 	return undefined;
@@ -229,10 +236,6 @@ type Props = {
 	vscodeConnectionStatus?: VSCodeConnectionStatus;
 	editorContext?: StatusLineEditorContext;
 
-	// 实例连接信息
-	connectionStatus?: BackendConnectionStatus;
-	connectionInstanceName?: string;
-
 	// 词元消耗信息
 	contextUsage?: StatusLineContextUsage;
 
@@ -250,6 +253,9 @@ type Props = {
 
 	// 自动压缩禁止中断提示
 	compressBlockToast?: string | null;
+
+	// 工具调用纠错状态
+	toolCorrectionStatus?: ToolCorrectionStatusEvent | null;
 };
 
 function calculateContextPercentage(
@@ -351,8 +357,6 @@ export default function StatusLine({
 	telemetryEnabled = false,
 	vscodeConnectionStatus,
 	editorContext,
-	connectionStatus,
-	connectionInstanceName,
 	contextUsage,
 	codebaseIndexing = false,
 	codebaseProgress,
@@ -361,6 +365,7 @@ export default function StatusLine({
 	copyStatusMessage,
 	currentProfileName,
 	compressBlockToast,
+	toolCorrectionStatus,
 }: Props) {
 	const {t, language} = useI18n();
 	const {theme} = useTheme();
@@ -431,10 +436,6 @@ export default function StatusLine({
 					editorContext,
 					selectedTextLength: editorContext?.selectedText?.length ?? 0,
 				},
-				backend: {
-					connectionStatus: connectionStatus ?? 'disconnected',
-					instanceName: connectionInstanceName,
-				},
 				contextWindow: contextWindowState,
 				codebase: {
 					indexing: codebaseIndexing,
@@ -468,7 +469,7 @@ export default function StatusLine({
 					responsesReasoningEffort: cfg?.responsesReasoning?.effort,
 					chatThinkingEnabled: cfg?.chatThinking?.enabled,
 					chatReasoningEffort: cfg?.chatThinking?.reasoning_effort,
-					responsesFastMode: cfg?.responsesFastMode,
+					responsesServiceTier: cfg?.responsesServiceTier,
 					responsesVerbosity: cfg?.responsesVerbosity,
 					anthropicSpeed: cfg?.anthropicSpeed,
 					enablePromptOptimization: cfg?.enablePromptOptimization,
@@ -496,8 +497,6 @@ export default function StatusLine({
 		codebaseIndexing,
 		codebaseProgress,
 		compressBlockToast,
-		connectionInstanceName,
-		connectionStatus,
 		contextWindowState,
 		copyStatusMessage,
 		currentProfileName,
@@ -598,6 +597,35 @@ export default function StatusLine({
 		);
 	};
 
+	// 工具调用纠错状态文本（terminal 渲染：单行 + spinner）
+	const toolCorrectionAccent = !toolCorrectionStatus
+		? theme.colors.menuSecondary
+		: toolCorrectionStatus.phase === 'success'
+		? theme.colors.success || 'green'
+		: toolCorrectionStatus.phase === 'exhausted'
+		? theme.colors.error || 'red'
+		: theme.colors.warning || 'yellow';
+	const toolCorrectionLabel = (() => {
+		if (!toolCorrectionStatus) {
+			return '';
+		}
+		const template =
+			toolCorrectionStatus.phase === 'correcting'
+				? t.chatScreen.toolCorrectionCorrecting
+				: toolCorrectionStatus.phase === 'retrying'
+				? t.chatScreen.toolCorrectionRetrying
+				: toolCorrectionStatus.phase === 'success'
+				? t.chatScreen.toolCorrectionSuccess
+				: t.chatScreen.toolCorrectionExhausted;
+		return template
+			.replace('{tool}', toolCorrectionStatus.toolName)
+			.replace('{attempt}', String(Math.max(1, toolCorrectionStatus.attempt)))
+			.replace('{max}', String(toolCorrectionStatus.maxAttempts));
+	})();
+	const toolCorrectionRunning =
+		toolCorrectionStatus?.phase === 'correcting' ||
+		toolCorrectionStatus?.phase === 'retrying';
+
 	// 是否显示任何状态信息
 	const hasAnyStatus =
 		yoloMode ||
@@ -609,7 +637,6 @@ export default function StatusLine({
 		hybridCompressEnabled ||
 		imageCompressEnabled ||
 		(vscodeConnectionStatus && vscodeConnectionStatus !== 'disconnected') ||
-		(connectionStatus && connectionStatus !== 'disconnected') ||
 		contextUsage ||
 		codebaseIndexing ||
 		watcherEnabled ||
@@ -617,6 +644,7 @@ export default function StatusLine({
 		copyStatusMessage ||
 		currentProfileName ||
 		compressBlockToast ||
+		toolCorrectionStatus ||
 		statusLineHookItems.length > 0 ||
 		detailedMemoryStatusText ||
 		tpsTracker.isActive();
@@ -732,23 +760,6 @@ export default function StatusLine({
 		}
 
 		if (
-			connectionStatus &&
-			connectionStatus !== 'disconnected' &&
-			!isBuiltinOverridden(BUILTIN_STATUSLINE_IDS.backendConnection)
-		) {
-			if (connectionStatus === 'connecting') {
-				statusItems.push({text: '◐ Backend', color: 'yellow'});
-			} else if (connectionStatus === 'reconnecting') {
-				statusItems.push({text: '↻ Backend', color: 'yellow'});
-			} else if (connectionStatus === 'connected') {
-				const instanceLabel = connectionInstanceName
-					? `● ${connectionInstanceName}`
-					: '● Backend';
-				statusItems.push({text: instanceLabel, color: 'green'});
-			}
-		}
-
-		if (
 			(codebaseIndexing || codebaseProgress?.error) &&
 			codebaseProgress &&
 			!isBuiltinOverridden(BUILTIN_STATUSLINE_IDS.codebaseIndexing)
@@ -808,6 +819,16 @@ export default function StatusLine({
 			statusItems.push({
 				text: compressBlockToast,
 				color: theme.colors.warning,
+			});
+		}
+
+		if (toolCorrectionStatus) {
+			statusItems.push({
+				text: t.chatScreen.toolCorrectionShort.replace(
+					'{tool}',
+					toolCorrectionStatus.toolName,
+				),
+				color: toolCorrectionAccent,
 			});
 		}
 
@@ -873,6 +894,15 @@ export default function StatusLine({
 						</Text>
 					</Box>
 				)}
+
+			{toolCorrectionStatus && (
+				<Box>
+					<Text color={toolCorrectionAccent} dimColor>
+						{toolCorrectionRunning ? <Spinner type="dots" /> : null}{' '}
+						{toolCorrectionLabel}
+					</Text>
+				</Box>
+			)}
 
 			{statusLineHookItems.map(item => (
 				<Box key={item.id}>
@@ -1036,39 +1066,6 @@ export default function StatusLine({
 											'{count}',
 											editorContext.selectedText.length.toString(),
 										)}
-								</>
-							)}
-						</Text>
-					</Box>
-				)}
-
-			{connectionStatus &&
-				!isBuiltinOverridden(BUILTIN_STATUSLINE_IDS.backendConnection) &&
-				(connectionStatus === 'connecting' ||
-					connectionStatus === 'connected' ||
-					connectionStatus === 'reconnecting') && (
-					<Box>
-						<Text
-							color={
-								connectionStatus === 'connecting' ||
-								connectionStatus === 'reconnecting'
-									? 'yellow'
-									: 'green'
-							}
-							dimColor
-						>
-							{connectionStatus === 'connecting' ? (
-								<>
-									<Spinner type="dots" /> 正在连接后端服务...
-								</>
-							) : connectionStatus === 'reconnecting' ? (
-								<>
-									<Spinner type="dots" /> 正在重连后端服务...
-								</>
-							) : (
-								<>
-									● 已连接后端服务
-									{connectionInstanceName && ` (${connectionInstanceName})`}
 								</>
 							)}
 						</Text>

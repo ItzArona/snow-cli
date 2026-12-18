@@ -5,6 +5,10 @@
  * and a per-instance message queue for injecting user messages into running sub-agents.
  */
 
+import {logger} from '../core/logger.js';
+
+const log = logger.child('execution:runningSubAgentTracker');
+
 export interface InterAgentMessage {
 	/** Instance ID of the sender sub-agent */
 	fromInstanceId: string;
@@ -29,6 +33,12 @@ export interface RunningSubAgent {
 	prompt: string;
 	/** When this sub-agent started */
 	startedAt: Date;
+	/**
+	 * OS process id of the forked child process running this sub-agent.
+	 * Undefined for in-process runs. Used by the task manager to sample
+	 * per-process CPU / memory usage.
+	 */
+	pid?: number;
 }
 
 /**
@@ -136,6 +146,20 @@ class RunningSubAgentTracker {
 	 */
 	isRunning(instanceId: string): boolean {
 		return this.agents.has(instanceId);
+	}
+
+	/**
+	 * Attach the OS process id of the forked child process to a running sub-agent.
+	 * Called right after `fork()` so the task manager can sample resource usage.
+	 */
+	setPid(instanceId: string, pid: number): void {
+		const agent = this.agents.get(instanceId);
+		if (!agent) {
+			return;
+		}
+		agent.pid = pid;
+		this.rebuildSnapshot();
+		this.notifyListeners();
 	}
 
 	/**
@@ -379,7 +403,12 @@ class RunningSubAgentTracker {
 					to: targetAgent,
 					message,
 				});
-			} catch {
+			} catch (error) {
+				log.debug('Error in interAgentListener callback', {
+					fromAgent,
+					targetAgent,
+					error,
+				});
 				// Ignore listener errors
 			}
 		}
@@ -451,7 +480,10 @@ class RunningSubAgentTracker {
 		for (const listener of this.listeners) {
 			try {
 				listener();
-			} catch {
+			} catch (error) {
+				log.debug('Error in runningSubAgentTracker listener callback', {
+					error,
+				});
 				// Ignore listener errors
 			}
 		}

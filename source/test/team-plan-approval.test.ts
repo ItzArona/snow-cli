@@ -340,6 +340,17 @@ async function runScenario(t: ExecutionContext, scenario: Scenario) {
 			unifiedHooksExecutor: {executeHooks: async () => ({})},
 			interpretHookResult: () => ({action: 'allow'}),
 			compressionCoordinator: {waitUntilFree: async () => {}},
+			resolveTeammateToolApproval: async (
+				toolName: string,
+				_toolArgs: any,
+				yoloMode: boolean,
+				isToolAutoApproved?: (name: string) => boolean,
+			) => ({
+				approved: Boolean(
+					yoloMode || (isToolAutoApproved && isToolAutoApproved(toolName)),
+				),
+				isSensitive: false,
+			}),
 			mockImport: async (specifier: string) => {
 				if (!(specifier in modules))
 					throw new Error(`Unexpected import: ${specifier}`);

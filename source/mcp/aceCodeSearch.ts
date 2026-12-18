@@ -7,6 +7,9 @@ import {createInterface} from 'readline';
 import {type FzfResultItem, Fzf} from 'fzf';
 import {processManager} from '../utils/core/processManager.js';
 import {logger} from '../utils/core/logger.js';
+
+const log = logger.child('mcp:aceCodeSearch');
+
 // SSH support for remote file operations
 import {parseSSHUrl} from '../utils/ssh/sshClient.js';
 import {sshConnectionPool} from '../utils/ssh/sshConnectionPool.js';
@@ -14,6 +17,7 @@ import {
 	getWorkingDirectories,
 	type SSHConfig,
 } from '../utils/config/workingDirConfig.js';
+import {isHomeOrRootDirectory} from '../utils/codebase/gitignoreValidator.js';
 // Type definitions
 import type {
 	CodeSymbol,
@@ -153,7 +157,7 @@ export class ACECodeSearchService {
 
 	private markIndexTruncated(message: string): void {
 		if (!this.isIndexTruncated) {
-			logger.warn(message);
+			log.warn(message);
 		}
 
 		this.isIndexTruncated = true;
@@ -179,7 +183,7 @@ export class ACECodeSearchService {
 				return;
 			}
 
-			logger.debug(
+			log.debug(
 				`ACECodeSearchService idle cleanup triggered for ${this.basePath}`,
 			);
 			this.clearCaches({preserveExclusions: true, preserveCommandCache: true});
@@ -240,7 +244,7 @@ export class ACECodeSearchService {
 
 		const rss = process.memoryUsage.rss();
 		if (rss > MEMORY_PRESSURE_THRESHOLD_BYTES) {
-			logger.warn(
+			log.warn(
 				`ACE memory pressure detected (RSS: ${Math.round(
 					rss / 1024 / 1024,
 				)}MB), triggering aggressive cleanup`,
@@ -249,7 +253,7 @@ export class ACECodeSearchService {
 			this.fileStatCache.clear();
 
 			if (rss > MEMORY_PRESSURE_THRESHOLD_BYTES * 1.5) {
-				logger.warn(
+				log.warn(
 					'ACE critical memory pressure, clearing all transient caches',
 				);
 				this.clearCaches({
@@ -470,7 +474,7 @@ export class ACECodeSearchService {
 			const rgPath = typeof ripgrep.rgPath === 'string' ? ripgrep.rgPath : '';
 			this.bundledRipgrepPath = rgPath.length > 0 ? rgPath : null;
 		} catch (error) {
-			logger.debug(
+			log.debug(
 				'Bundled ripgrep unavailable, falling back to system search tools',
 				error,
 			);
@@ -592,12 +596,20 @@ export class ACECodeSearchService {
 							}
 
 							this.allIndexedFiles.add(fullPath);
-						} catch {
+						} catch (error) {
 							// If we can't stat the file, skip it
+							log.debug('Failed to stat file during index build', {
+								path: fullPath,
+								error,
+							});
 						}
 					}
-				} catch {
+				} catch (error) {
 					// Skip directories that cannot be accessed
+					log.debug('Failed to access directory during index build', {
+						path: dirPath,
+						error,
+					});
 				}
 			};
 
@@ -760,7 +772,7 @@ export class ACECodeSearchService {
 				});
 			} catch (error) {
 				// Fall back to manual scoring if fzf fails
-				logger.info(
+				log.info(
 					`fzf search failed, falling back to manual scoring: ${
 						error instanceof Error ? error.message : String(error)
 					}`,
@@ -1019,12 +1031,20 @@ export class ACECodeSearchService {
 								}
 							} catch (error) {
 								// Skip files that cannot be read
+								log.debug('Failed to read file while searching references', {
+									path: fullPath,
+									error,
+								});
 							}
 						}
 					}
 				}
 			} catch (error) {
 				// Skip directories that cannot be accessed
+				log.debug('Failed to access directory while searching references', {
+					path: dirPath,
+					error,
+				});
 			}
 		};
 
@@ -1153,7 +1173,7 @@ export class ACECodeSearchService {
 
 			const timeoutId = setTimeout(() => {
 				finalize(() => {
-					logger.warn(
+					log.warn(
 						`git grep timed out after ${timeoutMs}ms, killing process`,
 					);
 					reject(new Error(`git grep timed out after ${timeoutMs}ms`));
@@ -1219,6 +1239,10 @@ export class ACECodeSearchService {
 					args.push('-F');
 				}
 
+				if (isHomeOrRootDirectory(this.basePath)) {
+					args.push('--max-depth=3');
+				}
+
 				GREP_EXCLUDE_DIRS.forEach(dir => args.push('--glob', `!${dir}/`));
 				if (fileGlob) {
 					const normalizedGlob = fileGlob.replace(/\\/g, '/');
@@ -1227,6 +1251,9 @@ export class ACECodeSearchService {
 				}
 			} else {
 				args.push(isRegex ? '-E' : '-F');
+				if (isHomeOrRootDirectory(this.basePath)) {
+					args.push('--max-depth=3');
+				}
 				GREP_EXCLUDE_DIRS.forEach(dir => args.push(`--exclude-dir=${dir}`));
 				if (fileGlob) {
 					const normalizedGlob = fileGlob.replace(/\\/g, '/');
@@ -1273,7 +1300,7 @@ export class ACECodeSearchService {
 
 			const timeoutId = setTimeout(() => {
 				finalize(() => {
-					logger.warn(
+					log.warn(
 						`${displayCommand} timed out after ${timeoutMs}ms, killing process`,
 					);
 					reject(new Error(`${displayCommand} timed out after ${timeoutMs}ms`));
@@ -1381,7 +1408,7 @@ export class ACECodeSearchService {
 		const checkTimeout = (): void => {
 			if (Date.now() - startTime > TEXT_SEARCH_TIMEOUT_MS) {
 				isAborted = true;
-				logger.warn(`Text search timeout after ${TEXT_SEARCH_TIMEOUT_MS}ms`);
+				log.warn(`Text search timeout after ${TEXT_SEARCH_TIMEOUT_MS}ms`);
 			}
 		};
 
@@ -1468,6 +1495,10 @@ export class ACECodeSearchService {
 				}
 			} catch (error) {
 				// Skip directories that cannot be accessed
+				log.debug('Failed to access directory during text search', {
+					path: dirPath,
+					error,
+				});
 			}
 		};
 
@@ -1508,7 +1539,7 @@ export class ACECodeSearchService {
 					}
 				} else {
 					// Large file: use streaming to control memory
-					logger.info(
+					log.info(
 						`Streaming large file (${stats.size} bytes): ${fileInfo.relativePath}`,
 					);
 					await this.searchInLargeFile(
@@ -1521,6 +1552,10 @@ export class ACECodeSearchService {
 				}
 			} catch (error) {
 				// Skip files that cannot be read (binary, permissions, etc.)
+				log.debug('Failed to read file during text search', {
+					path: fileInfo.fullPath,
+					error,
+				});
 			}
 		};
 
@@ -1532,7 +1567,7 @@ export class ACECodeSearchService {
 		);
 
 		if (isAborted) {
-			logger.warn(
+			log.warn(
 				`Text search aborted after ${Date.now() - startTime}ms, returning ${
 					results.length
 				} partial results`,
@@ -1609,14 +1644,14 @@ export class ACECodeSearchService {
 
 			rl.once('close', finalize);
 			rl.once('error', (err: Error) => {
-				logger.info(
+				log.info(
 					`Error reading large file ${fileInfo.relativePath}: ${err.message}`,
 				);
 				finalize();
 			});
 
 			stream.once('error', (err: Error) => {
-				logger.info(
+				log.info(
 					`Stream error for ${fileInfo.relativePath}: ${err.message}`,
 				);
 				finalize();
@@ -1707,7 +1742,7 @@ export class ACECodeSearchService {
 				);
 				return await this.sortResultsByRecency(results);
 			} catch (error) {
-				logger.info('Bundled ripgrep failed, trying next strategy');
+				log.info('Bundled ripgrep failed, trying next strategy');
 				// Fall through to system tools or JavaScript fallback
 			}
 		}
@@ -1733,7 +1768,7 @@ export class ACECodeSearchService {
 				);
 				return await this.sortResultsByRecency(results);
 			} catch (error) {
-				logger.info('System ripgrep failed, trying next strategy');
+				log.info('System ripgrep failed, trying next strategy');
 				// Fall through to git grep, system grep or JavaScript fallback
 			}
 		}
@@ -1752,6 +1787,11 @@ export class ACECodeSearchService {
 				}
 			} catch (error) {
 				// Fall through to next strategy
+				log.debug('git grep search failed, falling back to next strategy', {
+					pattern,
+					fileGlob,
+					error,
+				});
 			}
 		}
 
@@ -1767,13 +1807,13 @@ export class ACECodeSearchService {
 				);
 				return await this.sortResultsByRecency(results);
 			} catch (error) {
-				logger.info('System grep failed, falling back to JavaScript search');
+				log.info('System grep failed, falling back to JavaScript search');
 				// Fall through to JavaScript fallback
 			}
 		}
 
 		// Strategy 5: JavaScript fallback (always works)
-		logger.info('Using JavaScript fallback for text search');
+		log.info('Using JavaScript fallback for text search');
 		const results = await this.jsTextSearch(
 			pattern,
 			fileGlob,
@@ -2112,7 +2152,7 @@ export class ACECodeSearchService {
 			// surface so the caller knows something went wrong (but don't throw to
 			// avoid breaking the agent loop — return an empty array instead).
 			if (!exec.stdout && exec.code !== 0 && exec.code !== 1) {
-				logger.warn(
+				log.warn(
 					`Remote ${built.tool} exited with code ${
 						exec.code
 					}: ${exec.stderr?.slice(0, 200)}`,
@@ -2154,7 +2194,7 @@ export class ACECodeSearchService {
 				timeout: TEXT_SEARCH_TIMEOUT_MS,
 			});
 			if (!exec.stdout && exec.code !== 0 && exec.code !== 1) {
-				logger.warn(
+				log.warn(
 					`Remote find_references grep exited with code ${
 						exec.code
 					}: ${exec.stderr?.slice(0, 200)}`,
@@ -2231,7 +2271,7 @@ export class ACECodeSearchService {
 						};
 					}
 				} catch (err) {
-					logger.warn(
+					log.warn(
 						'remoteFindDefinition: ctags failed, falling back to grep',
 						err,
 					);
@@ -2254,7 +2294,7 @@ export class ACECodeSearchService {
 				timeout: TEXT_SEARCH_TIMEOUT_MS,
 			});
 			if (!exec.stdout && exec.code !== 0 && exec.code !== 1) {
-				logger.warn(
+				log.warn(
 					`Remote find_definition grep exited with code ${
 						exec.code
 					}: ${exec.stderr?.slice(0, 200)}`,
@@ -2310,7 +2350,7 @@ export class ACECodeSearchService {
 							maxSymbols: MAX_FZF_SYMBOL_NAMES,
 						});
 					} catch (err) {
-						logger.warn(
+						log.warn(
 							'remoteSemanticSearch: ctags failed, falling back to grep heuristic',
 							err,
 						);
@@ -2342,7 +2382,7 @@ export class ACECodeSearchService {
 					timeout: TEXT_SEARCH_TIMEOUT_MS,
 				});
 				if (!exec.stdout && exec.code !== 0 && exec.code !== 1) {
-					logger.warn(
+					log.warn(
 						`Remote semantic_search grep fallback exited with code ${
 							exec.code
 						}: ${exec.stderr?.slice(0, 200)}`,
@@ -2393,7 +2433,7 @@ export class ACECodeSearchService {
 			const matched = fzf.find(query);
 			matchedSet = new Set(matched.map((r: FzfResultItem<string>) => r.item));
 		} catch (err) {
-			logger.info(
+			log.info(
 				`Remote semantic_search FZF failed (${
 					err instanceof Error ? err.message : String(err)
 				}), falling back to substring match`,
@@ -2439,7 +2479,7 @@ export class ACECodeSearchService {
 					const refs = await this.remoteFindReferences(sym.name, maxResults);
 					references.push(...refs);
 				} catch (err) {
-					logger.warn(
+					log.warn(
 						`remoteSemanticSearch: gathering references for "${sym.name}" failed`,
 						err,
 					);

@@ -322,7 +322,10 @@ export type TranslationKeys = {
 		responsesReasoningMode: string;
 		responsesReasoningModeNone: string;
 		responsesVerbosity: string;
-		responsesFastMode: string;
+		responsesServiceTier: string;
+		responsesServiceTierNotUsed: string;
+		responsesServiceTierFast: string;
+		responsesServiceTierUltrafast: string;
 		responsesWebSocket: string;
 		chatThinkingEnabled: string;
 		chatReasoningEffort: string;
@@ -346,6 +349,7 @@ export type TranslationKeys = {
 		streamIdleTimeoutSec: string;
 		maxRetries: string;
 		retryDelayMs: string;
+		terminalShell: string;
 		toolResultTokenLimit: string;
 		toolResultTokenLimitHint: string;
 		toolResultTokenLimitDesc: string;
@@ -423,6 +427,38 @@ export type TranslationKeys = {
 		scopeSelectHint: string;
 		decisionModelConfig: string;
 		decisionModelConfigSubtitle: string;
+		retryPolicyConfig: string;
+		retryPolicyConfigSubtitle: string;
+	};
+	// Retry Policy Screen
+	retryPolicy: {
+		title: string;
+		subtitle: string;
+		alwaysLabel: string;
+		alwaysHint: string;
+		categoriesTitle: string;
+		categoryLabels: {
+			overloaded: string;
+			network: string;
+			rateLimit: string;
+			serverError: string;
+			unavailable: string;
+			terminated: string;
+			stream: string;
+			idleTimeout: string;
+			toolCallJson: string;
+		};
+		defaultKeywordsPrefix: string;
+		customKeywordsLabel: string;
+		customKeywordsHint: string;
+		notSet: string;
+		navigationHint: string;
+		editingHint: string;
+		emptyMeansDefault: string;
+		saved: string;
+		saveError: string;
+		summaryAlways: string;
+		summaryCategories: string;
 	};
 	// Decision Models Screen
 	decisionModels: {
@@ -442,6 +478,7 @@ export type TranslationKeys = {
 		navigationHint: string;
 		addNewTitle: string;
 		editTitle: string;
+		providerLabel: string;
 		nameLabel: string;
 		namePlaceholder: string;
 		baseUrlLabel: string;
@@ -602,6 +639,26 @@ export type TranslationKeys = {
 		confirmHint: string;
 		// Navigation hints
 		listNavigationHint: string;
+		// Decision model assist tab
+		assistTab: string;
+		rulesTab: string;
+		assistTitle: string;
+		assistInfo: string;
+		assistToggle: string;
+		assistToggleInfo: string;
+		assistModel: string;
+		assistModelInfo: string;
+		assistModelEmpty: string;
+		assistModelNone: string;
+		assistDelegate: string;
+		assistDelegateInfo: string;
+		assistAskOnDeny: string;
+		assistAskOnDenyInfo: string;
+		assistModelUnavailable: string;
+		assistModelUnavailableInfo: string;
+		assistSaveSuccess: string;
+		assistSaveError: string;
+		assistTabHint: string;
 	};
 	themeSettings: {
 		title: string;
@@ -680,6 +737,36 @@ export type TranslationKeys = {
 		savedInfo: string;
 		back: string;
 		backInfo: string;
+		customRules: string;
+		customRulesInfo: string;
+		customRulesBackInfo: string;
+		addRule: string;
+		addRuleInfo: string;
+		ruleEmptyList: string;
+		ruleNameLabel: string;
+		ruleNameInfo: string;
+		rulePatternLabel: string;
+		rulePatternInfo: string;
+		ruleGroupLabel: string;
+		ruleGroupInfo: string;
+		ruleGroupInvalid: string;
+		ruleReplacementLabel: string;
+		ruleReplacementInfo: string;
+		ruleReplacementEmpty: string;
+		ruleEnabledLabel: string;
+		ruleEnabledInfo: string;
+		ruleSampleLabel: string;
+		ruleSampleInfo: string;
+		ruleSampleResult: string;
+		ruleSave: string;
+		ruleSaveInfo: string;
+		ruleDelete: string;
+		ruleDeleteConfirm: string;
+		ruleDeleteInfo: string;
+		ruleCancel: string;
+		ruleCancelInfo: string;
+		ruleSaved: string;
+		ruleDeleted: string;
 	};
 	customTheme: {
 		title: string;
@@ -699,6 +786,25 @@ export type TranslationKeys = {
 		userMessagePreview: string;
 		userMessageSample: string;
 		colorHint: string;
+		studioMode: string;
+		expertMode: string;
+		modeToggleHint: string;
+		keyNavHint: string;
+		apcaRatingPass: string;
+		apcaRatingWeak: string;
+		apcaLabel: string;
+		fieldHue: string;
+		fieldChroma: string;
+		fieldMood: string;
+		fieldLuminanceBias: string;
+		fieldDiffHarmony: string;
+		fieldDiffIntensity: string;
+		diffHarmonyAdaptive: string;
+		diffHarmonyClassic: string;
+		diffHarmonyAccessible: string;
+		sampleCodeFilename: string;
+		sampleOldCode: string;
+		sampleNewCode: string;
 	};
 	helpPanel: {
 		title: string;
@@ -735,47 +841,6 @@ export type TranslationKeys = {
 		tipShowCommands: string;
 		tipInterrupt: string;
 		closeHint: string;
-	};
-	connectionPanel: {
-		errorPrefix: string;
-		loggingIn: string;
-		connectingToHub: string;
-		connectedSuccessfully: string;
-		title: string;
-		statusLabel: string;
-		statusConnected: string;
-		statusConnecting: string;
-		statusDisconnected: string;
-		savedConfigFound: string;
-		apiUrlLabel: string;
-		usernameLabel: string;
-		instanceLabel: string;
-		savedConfigHint: string;
-		confirmDeletePrefix: string;
-		confirmDeleteSuffix: string;
-		clearSavedPrefix: string;
-		clearSavedSuffix: string;
-		apiBaseUrlLabel: string;
-		apiBaseUrlPlaceholder: string;
-		enterContinueEscCancel: string;
-		authenticationTitle: string;
-		usernameFieldLabel: string;
-		usernamePlaceholder: string;
-		passwordFieldLabel: string;
-		passwordPlaceholder: string;
-		enterContinueEscBack: string;
-		instanceConfigTitle: string;
-		loggedInAs: string;
-		instanceIdLabel: string;
-		instanceIdPlaceholder: string;
-		instanceNameLabel: string;
-		instanceNamePlaceholder: string;
-		enterConnectEscBack: string;
-		pleaseWait: string;
-		connectedSuccessfullyWithIcon: string;
-		pressEscToClose: string;
-		useCommandPrefix: string;
-		useCommandSuffix: string;
 	};
 	telemetryPanel: {
 		title: string;
@@ -838,9 +903,11 @@ export type TranslationKeys = {
 			usage: string;
 			cleanup: string;
 			backend: string;
+			taskManager: string;
 			loop: string;
 			profiles: string;
 			models: string;
+			oauth: string;
 			subAgentDepth: string;
 			export: string;
 			config: string;
@@ -856,7 +923,9 @@ export type TranslationKeys = {
 			permissions: string;
 			vulnerabilityHunting: string;
 			autoFormat: string;
+			toolCorrection: string;
 			simple: string;
+			tui: string;
 			buddy: string;
 			toolSearch: string;
 			hybridCompress: string;
@@ -867,12 +936,10 @@ export type TranslationKeys = {
 			branch: string; // Fork conversation into a new branch
 			worktree: string; // Git branch management panel
 			diff: string;
-			connect: string;
-			disconnect: string;
-			connectionStatus: string;
 			newPrompt: string;
 			pixel: string;
 			games: string;
+			connect: string;
 			btw: string;
 			deepresearch: string;
 			toolDisplay: string;
@@ -905,12 +972,26 @@ export type TranslationKeys = {
 				statusEnabled: string;
 				statusDisabled: string;
 			};
+			// Tool-call correction command messages
+			toolCorrection: {
+				enabled: string;
+				disabled: string;
+				statusEnabled: string;
+				statusDisabled: string;
+			};
 			// Simple mode command messages
 			simpleMode: {
 				enabled: string;
 				disabled: string;
 				statusEnabled: string;
 				statusDisabled: string;
+			};
+			// TUI render mode command messages
+			tuiMode: {
+				fullscreen: string;
+				classic: string;
+				statusFullscreen: string;
+				statusClassic: string;
 			};
 			// Tool display mode command messages
 			toolDisplay: {
@@ -1330,6 +1411,40 @@ export type TranslationKeys = {
 		scrollHint: string;
 	};
 
+	// OAuth sign-in panel (/oauth)：4 种订阅账号登录
+	oauthPanel: {
+		title: string;
+		subtitle: string;
+		signInHint: string;
+		waiting: string;
+		authUrlLabel: string;
+		openBrowserHint: string;
+		manualHint: string;
+		manualTitle: string;
+		manualInputHint: string;
+		successTitle: string;
+		accountLabel: string;
+		planLabel: string;
+		profileLabel: string;
+		modelsLabel: string;
+		applyHint: string;
+		appliedHint: string;
+		activatedMessage: string;
+		errorTitle: string;
+		retryHint: string;
+		escHint: string;
+		providerCodex: string;
+		providerChatgpt: string;
+		providerAnthropic: string;
+		providerAntigravity: string;
+		providerXai: string;
+		providerSnowrouter: string;
+		channelsTitle: string;
+		channelsHint: string;
+		connectingChannels: string;
+		modelsCount: string;
+	};
+
 	// Hooks
 	hooks: {
 		pressCtrlCAgain: string;
@@ -1476,6 +1591,7 @@ export type TranslationKeys = {
 		statusThinking: string;
 		statusDeepThinking: string;
 		statusWriting: string;
+		statusAwaitingFirstToken: string;
 		statusFinishing: string;
 		statusStreaming: string;
 		statusWorking: string;
@@ -1494,6 +1610,8 @@ export type TranslationKeys = {
 		statusPaused: string;
 		inputCopySuccess: string;
 		inputCopyFailedPrefix: string;
+		selectionCopySuccess: string;
+		selectionCopyFailedPrefix: string;
 		// Profile switch
 		profileCurrent: string;
 		profileSwitchHint: string;
@@ -1566,6 +1684,12 @@ export type TranslationKeys = {
 		compressionSuccess: string;
 		compressionFailed: string;
 		compressionBlockToast: string;
+		// Tool-call correction status line
+		toolCorrectionCorrecting: string;
+		toolCorrectionRetrying: string;
+		toolCorrectionSuccess: string;
+		toolCorrectionExhausted: string;
+		toolCorrectionShort: string;
 		// Review
 		reviewStartTitle: string;
 		reviewSelectedSummary: string;
@@ -1642,6 +1766,19 @@ export type TranslationKeys = {
 		pressCtrlR: string;
 		pressCtrlS: string;
 		loadingTips: string[];
+		// 运行期 busy 态动词词库（Issue #215）：按 elapsed 轮换取词，支持主题化/用户扩展
+		busyVerbs: {
+			thinking: string[];
+			deepThinking: string[];
+			writing: string[];
+			compressing: string[];
+			terminal: string[];
+			customCommand: string[];
+			background: string[];
+			scheduler: string[];
+			saving: string[];
+			stopping: string[];
+		};
 		// Context
 		contextUsage: string;
 		contextPercentage: string;
@@ -1702,6 +1839,32 @@ export type TranslationKeys = {
 		approveRejectHint: string;
 		enterRejectionReason: string;
 		submitCancelHint: string;
+	};
+	resourceManager: {
+		title: string;
+		subtitle: string;
+		loading: string;
+		processCount: string;
+		columnName: string;
+		columnPid: string;
+		columnCpu: string;
+		columnMemory: string;
+		columnStatus: string;
+		kindMain: string;
+		kindSubAgent: string;
+		kindTeammate: string;
+		kindChild: string;
+		kindBackground: string;
+		statusRunning: string;
+		statusCompleted: string;
+		statusFailed: string;
+		navigationHint: string;
+		stopConfirm: string;
+		notStoppable: string;
+		stopped: string;
+		emptyHint: string;
+		moreAbove: string;
+		moreBelow: string;
 	};
 	skillsCreation: {
 		title: string;
@@ -1901,7 +2064,9 @@ export type TranslationKeys = {
 		enterResponse: string;
 		keyboardHints: string;
 		multiSelectHint: string;
+		singleSelectHint?: string;
 		multiSelectKeyboardHints: string;
+		submitOption?: string;
 		/** 可滚动选项列表底部汇总（与 mcpInfoPanel.scrollHint / more* 一致） */
 		optionListScrollHint: string;
 		optionListMoreAbove: string;
@@ -1930,6 +2095,25 @@ export type TranslationKeys = {
 		alwaysApprove: string;
 		rejectWithReply: string;
 		rejectEndSession: string;
+		/** 决策模型辅助：判定结果标签与原因分类 */
+		decisionLabel: string;
+		decisionAllow: string;
+		decisionConfirm: string;
+		decisionReason: string;
+		decisionModel: string;
+		decisionDelegated: string;
+		decisionDenyEscalated: string;
+		decisionDeniedReply: string;
+		decisionReasons: {
+			readOnly: string;
+			regenerable: string;
+			scopedChange: string;
+			dataLoss: string;
+			systemState: string;
+			externalEffect: string;
+			unclear: string;
+			[key: string]: string;
+		};
 	};
 	bash: {
 		sensitiveCommandDetected: string;
@@ -2162,6 +2346,21 @@ export type TranslationKeys = {
 		toolScopeProject: string;
 		mcpSourceProject: string;
 		mcpSourceGlobal: string;
+		oauth: {
+			actionHint: string;
+			authRequired: string;
+			title: string;
+			starting: string;
+			waiting: string;
+			hint: string;
+			reloading: string;
+			success: string;
+			cancelled: string;
+			failed: string;
+			unknownError: string;
+			pendingNavigationHint: string;
+			doneNavigationHint: string;
+		};
 	};
 	skillsListPanel: {
 		title: string;
@@ -2321,6 +2520,70 @@ export type TranslationKeys = {
 		moreAbove: string;
 		moreBelow: string;
 		pluginDirHint: string;
+	};
+	connectScreen: {
+		title: string;
+		subtitle: string;
+		tabTelegram: string;
+		tabFeishu: string;
+		tabHint: string;
+		statusLabel: string;
+		accountLabel: string;
+		lastMessageLabel: string;
+		boundSessionsLabel: string;
+		statsLine: string;
+		statusIdle: string;
+		statusOnline: string;
+		statusConnecting: string;
+		statusReconnecting: string;
+		statusDisabled: string;
+		statusError: string;
+		loadingConfig: string;
+		fieldsPosition: string;
+		fieldsMoreAbove: string;
+		fieldsMoreBelow: string;
+		enabledStatus: string;
+		disabledStatus: string;
+		yes: string;
+		noWhitelistOnly: string;
+		noGroupAllMessages: string;
+		noAutoApprove: string;
+		notConfigured: string;
+		emptyList: string;
+		streamMode: string;
+		finalMode: string;
+		fieldEnableTelegram: string;
+		fieldTelegramToken: string;
+		fieldTelegramTokenHint: string;
+		fieldTelegramBaseUrl: string;
+		fieldAllowAllDirect: string;
+		fieldTelegramAllowedUsers: string;
+		fieldTelegramGroupMention: string;
+		fieldForwardApprovals: string;
+		fieldEnableFeishu: string;
+		fieldAppId: string;
+		fieldAppSecret: string;
+		fieldAppSecretHint: string;
+		fieldFeishuDomain: string;
+		fieldFeishuAllowedUsers: string;
+		fieldFeishuGroupMention: string;
+		fieldWorkingDirectory: string;
+		fieldWorkingDirectoryHint: string;
+		fieldPushMode: string;
+		fieldSeparator: string;
+		stagedHint: string;
+		savedMessage: string;
+		saveFailed: string;
+		restartedMessage: string;
+		restartFailed: string;
+		logsCleared: string;
+		loadFailed: string;
+		controlsHint: string;
+		editingLabel: string;
+		streamNotice: string;
+		logsTitle: string;
+		logsScrollHint: string;
+		noLogs: string;
 	};
 	anyPanel: {
 		loading: string;

@@ -19,6 +19,7 @@ export interface ProjectSettings {
 	ultraTodoEnabled?: boolean;
 	disableBashAiSummary?: boolean;
 	speedometerEnabled?: boolean;
+	toolCorrectionEnabled?: boolean;
 	telemetry?: TelemetryConfig;
 }
 
@@ -70,6 +71,7 @@ function loadSettings(): ProjectSettings {
 		ultraTodoEnabled: pick('ultraTodoEnabled'),
 		disableBashAiSummary: pick('disableBashAiSummary'),
 		speedometerEnabled: pick('speedometerEnabled'),
+		toolCorrectionEnabled: pick('toolCorrectionEnabled'),
 		telemetry: pick('telemetry'),
 	};
 }
@@ -187,7 +189,7 @@ export function setTeamMode(enabled: boolean): void {
 
 export function getUltraTodoEnabled(): boolean {
 	const settings = loadSettings();
-	return settings.ultraTodoEnabled ?? false;
+	return settings.ultraTodoEnabled ?? true;
 }
 
 export function setUltraTodoEnabled(enabled: boolean): void {
@@ -204,13 +206,30 @@ export function getDisableBashAiSummary(): boolean {
 	return settings.disableBashAiSummary === true;
 }
 
+/**
+ * Whether the real-time speedometer is enabled.
+ * Enabled by default; an explicit `false` (via /speedometer off) disables it.
+ */
 export function getSpeedometerEnabled(): boolean {
 	const settings = loadSettings();
-	return settings.speedometerEnabled === true;
+	return settings.speedometerEnabled ?? true;
 }
 
 export function setSpeedometerEnabled(enabled: boolean): void {
 	setField('speedometerEnabled', enabled);
+}
+
+/**
+ * Whether the tool-call correction agent may repair failed tool arguments.
+ * Enabled by default, matching Snow App's `toolCorrection` setting.
+ */
+export function getToolCorrectionEnabled(): boolean {
+	const settings = loadSettings();
+	return settings.toolCorrectionEnabled ?? true;
+}
+
+export function setToolCorrectionEnabled(enabled: boolean): void {
+	setField('toolCorrectionEnabled', enabled);
 }
 
 export function getTelemetryConfig(): TelemetryConfig {

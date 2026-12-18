@@ -3,12 +3,29 @@ import {createHash, randomUUID} from 'node:crypto';
 
 import type {ChatMessage} from '../../api/types.js';
 import {cleanToolCallPairs} from '../../utils/core/toolCallPairs.js';
+import {
+	IDLE_TIMEOUT_CATEGORY_ID,
+	matchesRetryKeywords,
+	resolveRetryRules,
+} from '../../utils/config/retryPolicyConfig.js';
 import {loadSource} from './loadSource.js';
 
-const logger = {log() {}, info() {}, warn() {}, error() {}, debug() {}};
+const logger: Record<string, any> = {
+	log() {},
+	info() {},
+	warn() {},
+	error() {},
+	debug() {},
+};
+logger['child'] = () => logger;
 export const retryUtils = loadSource<
 	typeof import('../../utils/core/retryUtils.js')
->(new URL('../../utils/core/retryUtils.ts', import.meta.url), {logger});
+>(new URL('../../utils/core/retryUtils.ts', import.meta.url), {
+	logger,
+	IDLE_TIMEOUT_CATEGORY_ID,
+	matchesRetryKeywords,
+	resolveRetryRules,
+});
 const streamGuards = loadSource<
 	typeof import('../../utils/core/streamGuards.js')
 >(new URL('../../utils/core/streamGuards.ts', import.meta.url), {logger});
@@ -132,6 +149,10 @@ export function createApiFixture(
 			getSystemPromptForMode: () => 'Fixture system prompt',
 			resolveCustomHeaderPlaceholders: async (headers: unknown) => headers,
 			resolveApiEndpoint: (url: string) => url,
+			resolveAntigravityEndpoint: (url: string) => url,
+			wrapAntigravityPayload: (payload: unknown) => payload,
+			applyOAuthProviderHeaders: () => {},
+			refreshOAuthTokenIfNeeded: async () => {},
 			addProxyToFetchOptions: (_url: string, options: unknown) => options,
 			getVersionHeader: () => 'fixture',
 			createHash,

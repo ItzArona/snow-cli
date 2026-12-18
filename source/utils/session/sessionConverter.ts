@@ -7,6 +7,10 @@ import {
 } from '../config/toolDisplayConfig.js';
 import {enrichPendingEditArgs} from '../ui/diffPreview.js';
 import {formatToolTitleLine} from '../../ui/components/special/toolIcons.js';
+import {cleanThinkingContent} from '../../hooks/conversation/utils/thinkingExtractor.js';
+import {logger} from '../core/logger.js';
+
+const log = logger.child('session:sessionConverter');
 
 /**
  * 从后续的 tool result 消息中提取 editDiffData。
@@ -79,12 +83,19 @@ function findToolNameForToolCall(
 	return tc?.function.name;
 }
 
-/**
- * Clean thinking content by removing XML-like tags
- * Some third-party APIs (e.g., DeepSeek R1) may include <think></think> or <thinking></thinking> tags
- */
-function cleanThinkingContent(content: string): string {
-	return content.replace(/\s*<\/?think(?:ing)?>\s*/gi, '').trim();
+function hasSubsequentToolResult(
+	sessionMessages: ChatMessage[],
+	startIndex: number,
+	toolCallId: string,
+): boolean {
+	for (let j = startIndex + 1; j < sessionMessages.length; j++) {
+		const nextMsg = sessionMessages[j];
+		if (!nextMsg) continue;
+		if (nextMsg.role === 'tool' && nextMsg.tool_call_id === toolCallId) {
+			return true;
+		}
+	}
+	return false;
 }
 
 function isValidTimestamp(timestamp: unknown): timestamp is number {
@@ -181,8 +192,18 @@ export function convertSessionMessagesToUI(
 				tc => !isToolNeedTwoStepDisplay(tc.function.name),
 			);
 
-			// Display time-consuming tools individually
+			// Display time-consuming tools individually (only if not yet completed)
 			for (const toolCall of timeConsumingTools) {
+				const hasResult = hasSubsequentToolResult(
+					sessionMessages,
+					i,
+					toolCall.id,
+				);
+				if (hasResult) {
+					processedToolCalls.add(toolCall.id);
+					continue;
+				}
+
 				const toolDisplay = formatToolCallMessage(toolCall as any);
 				let toolArgs;
 				try {
@@ -202,8 +223,6 @@ export function convertSessionMessagesToUI(
 					paramDisplay = ` (${params})`;
 				}
 
-				// Prefer saved editDiffData from the subsequent tool result
-				// (same rationale as the non-subagent path above).
 				const subAgentSavedDiffData = findToolResultDiffData(
 					sessionMessages,
 					i,
@@ -333,6 +352,10 @@ export function convertSessionMessagesToUI(
 						}
 					} catch (e) {
 						// Ignore parse errors
+						log.debug(
+							'sessionConverter failed to parse terminal-execute result JSON',
+							{error: e, toolName},
+						);
 					}
 				}
 
@@ -342,7 +365,8 @@ export function convertSessionMessagesToUI(
 					!isError &&
 					(toolName === 'filesystem-create' ||
 						toolName === 'filesystem-edit' ||
-						toolName === 'filesystem-replaceedit')
+						toolName === 'filesystem-replaceedit' ||
+						toolName === 'filesystem-copy')
 				) {
 					const editDiffData = (msg as any).editDiffData;
 					if (
@@ -397,6 +421,10 @@ export function convertSessionMessagesToUI(
 						}
 					} catch (e) {
 						// Ignore parse errors
+						log.debug(
+							'sessionConverter failed to parse fileToolData result JSON',
+							{error: e, toolName},
+						);
 					}
 				}
 
@@ -418,6 +446,7 @@ export function convertSessionMessagesToUI(
 						? fileToolData
 						: undefined,
 					messageStatus: status,
+					restoredFromSession: fileToolData ? true : undefined,
 					subAgentInternal: true,
 				});
 			} else {
@@ -479,15 +508,17 @@ export function convertSessionMessagesToUI(
 					toolArgs = {};
 				}
 
-				// Only add "in progress" message for tools that need two-step display
+				// Only add "in progress" message for tools that need two-step display AND have not completed yet
 				const needTwoSteps = isToolNeedTwoStepDisplay(toolCall.function.name);
-				if (needTwoSteps) {
-					// When resuming a session, the file on disk has already been
-					// edited, so enrichPendingEditArgs (which reads the current
-					// file) cannot compute a correct diff. Instead, prefer the
-					// editDiffData saved in the subsequent tool result message —
-					// it contains the original oldContent/newContent captured at
-					// execution time.
+				const hasResult = hasSubsequentToolResult(
+					sessionMessages,
+					i,
+					toolCall.id,
+				);
+				if (needTwoSteps && !hasResult) {
+					// When resuming a session, only genuinely unfinished tool calls (interrupted
+					// before result) should show pending diffs. Completed tools are rendered by
+					// their subsequent tool result messages to prevent all historical diffs from unfolding.
 					const savedDiffData = findToolResultDiffData(
 						sessionMessages,
 						i,
@@ -496,8 +527,6 @@ export function convertSessionMessagesToUI(
 					const enrichedArgs = savedDiffData
 						? {...toolArgs, ...savedDiffData}
 						: enrichPendingEditArgs(toolCall.function.name, toolArgs);
-					// Rebuild the historical pending step with the current marker config;
-					// the following persisted tool result restores success or error.
 					uiMessages.push({
 						role: 'assistant',
 						content: formatToolTitleLine(toolCall.function.name, 'pending'),
@@ -596,7 +625,8 @@ export function convertSessionMessagesToUI(
 						if (
 							(toolName === 'filesystem-edit' ||
 								toolName === 'filesystem-replaceedit' ||
-								toolName === 'filesystem-create') &&
+								toolName === 'filesystem-create' ||
+								toolName === 'filesystem-copy') &&
 							!isError
 						) {
 							if (
@@ -651,6 +681,10 @@ export function convertSessionMessagesToUI(
 								}
 							} catch (e) {
 								// Ignore parse errors
+								log.debug(
+									'sessionConverter failed to parse editDiffData result JSON',
+									{error: e, toolName},
+								);
 							}
 						}
 
@@ -671,6 +705,10 @@ export function convertSessionMessagesToUI(
 								}
 							} catch (e) {
 								// Ignore parse errors
+								log.debug(
+									'sessionConverter failed to parse terminal result JSON',
+									{error: e, toolName},
+								);
 							}
 						}
 
@@ -717,6 +755,7 @@ export function convertSessionMessagesToUI(
 						: undefined,
 				terminalResult: terminalResultData,
 				messageStatus: status,
+				restoredFromSession: editDiffData ? true : undefined,
 				// Add toolDisplay for non-time-consuming tools
 				toolDisplay:
 					isNonTimeConsuming && !editDiffData

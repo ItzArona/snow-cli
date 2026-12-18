@@ -34,6 +34,8 @@ import {listTasks} from '../team/teamTaskList.js';
 export interface ContextCompressionOptions {
 	mode?: CompactMode;
 	requireTurnReduction?: boolean;
+	/** 用户中止信号：透传到各压缩路径，ESC 时立即中断压缩。 */
+	abortSignal?: AbortSignal;
 }
 
 export interface ContextCompressionResult {
@@ -48,8 +50,13 @@ let compressionInProgress = false;
 export async function executeContextCompression(
 	sessionId?: string,
 	onStatusUpdate?: (status: CompressionStatus) => void,
-	options: ContextCompressionOptions = {},
+	optionsOrSignal: ContextCompressionOptions | AbortSignal = {},
 ) {
+	const options: ContextCompressionOptions =
+		optionsOrSignal &&
+		typeof (optionsOrSignal as AbortSignal).aborted === 'boolean'
+			? {abortSignal: optionsOrSignal as AbortSignal}
+			: (optionsOrSignal as ContextCompressionOptions);
 	if (compressionInProgress) {
 		onStatusUpdate?.({
 			step: 'skipped',
@@ -152,6 +159,11 @@ async function runContextCompression(
 				step: 'skipped',
 				message: 'No active session ID available',
 			});
+			return null;
+		}
+
+		// 用户已中止（ESC）：直接跳过压缩
+		if (compressionOptions.abortSignal?.aborted) {
 			return null;
 		}
 
@@ -361,6 +373,7 @@ async function runContextCompression(
 		let preserved: import('../../api/types.js').ChatMessage[] = [];
 		const options = {
 			onStreamStart: notifyCompressionStreamStarted,
+			abortSignal: compressionOptions.abortSignal,
 			goalHint,
 			force: mode === 'force',
 			beforeHookHandled: true,
@@ -387,8 +400,18 @@ async function runContextCompression(
 			return null;
 		};
 
+		const abortedSkip = () => {
+			onStatusUpdate?.({
+				step: 'skipped',
+				message: 'Compression aborted',
+				sessionId,
+			});
+			return null;
+		};
+
 		try {
 			if (emergency) {
+				if (compressionOptions.abortSignal?.aborted) return abortedSkip();
 				applyEmergency();
 			} else if (useHybridCompress) {
 				const result = await performHybridCompression(chatMessages, {
@@ -398,6 +421,9 @@ async function runContextCompression(
 					maxTokens: apiConfig.maxTokens,
 				});
 				flushCompressionStreamBuffer(true);
+				if (result.aborted || compressionOptions.abortSignal?.aborted) {
+					return abortedSkip();
+				}
 				if (!result.compressed) return skip();
 				if (result.preservedMessageStartIndex === undefined) {
 					// Only tool results were shortened. Do not wrap or overwrite a real user turn.
@@ -422,7 +448,9 @@ async function runContextCompression(
 					sessionManager.getProjectId(),
 					currentSession.createdAt,
 					currentSession.imageContextArchive,
+					compressionOptions.abortSignal,
 				);
+				if (compressionOptions.abortSignal?.aborted) return abortedSkip();
 				if (!result.compressed || !result.messages[0]) return skip();
 				summary = result.messages[0].content;
 				archive = result.archiveText;
@@ -435,6 +463,7 @@ async function runContextCompression(
 			} else {
 				const result = await compressContext(chatMessages, options);
 				flushCompressionStreamBuffer(true);
+				if (compressionOptions.abortSignal?.aborted) return abortedSkip();
 				if (!result) {
 					if (mode !== 'force') return skip();
 					applyEmergency();
@@ -460,6 +489,7 @@ async function runContextCompression(
 				}
 			}
 		} catch (error) {
+			if (compressionOptions.abortSignal?.aborted) return abortedSkip();
 			if (mode !== 'force') throw error;
 			applyEmergency();
 		}
@@ -590,6 +620,14 @@ async function runContextCompression(
 			usage,
 		};
 	} catch (error) {
+		if (compressionOptions.abortSignal?.aborted) {
+			onStatusUpdate?.({
+				step: 'skipped',
+				message: 'Compression aborted',
+				sessionId,
+			});
+			return null;
+		}
 		onStatusUpdate?.({
 			step: 'failed',
 			message:

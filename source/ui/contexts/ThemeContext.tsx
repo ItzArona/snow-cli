@@ -7,16 +7,18 @@ import React, {
 	ReactNode,
 } from 'react';
 import {existsSync, watch as watchFile, type FSWatcher} from 'fs';
-import {homedir} from 'os';
-import {join} from 'path';
 import {ThemeType, themes, Theme, getCustomTheme} from '../themes/index.js';
 import {
 	getCurrentTheme,
 	getDiffOpacity,
 	setCurrentTheme,
 	setDiffOpacity,
+	getThemeConfigFile,
 } from '../../utils/config/themeConfig.js';
 import {configEvents} from '../../utils/config/configEvents.js';
+import {logger} from '../../utils/core/logger.js';
+
+const log = logger.child('ui:ThemeContext');
 
 interface ThemeContextType {
 	theme: Theme;
@@ -34,8 +36,6 @@ export const ThemeContext = createContext<ThemeContextType | undefined>(
 interface ThemeProviderProps {
 	children: ReactNode;
 }
-
-const THEME_CONFIG_PATH = join(homedir(), '.snow', 'theme.json');
 
 export function ThemeProvider({children}: ThemeProviderProps) {
 	const [themeType, setThemeTypeState] = useState<ThemeType>(() => {
@@ -104,8 +104,10 @@ export function ThemeProvider({children}: ThemeProviderProps) {
 				// Always bump custom theme version so custom palette reloads
 				// even when theme type stays "custom".
 				setCustomThemeVersion(v => v + 1);
-			} catch {
-				// ignore corrupt transient writes
+			} catch (err) {
+				log.debug('Error reading theme config on disk update', {
+					error: err instanceof Error ? err.message : String(err),
+				});
 			}
 		};
 
@@ -116,23 +118,28 @@ export function ThemeProvider({children}: ThemeProviderProps) {
 
 		const startWatch = () => {
 			if (disposed || watcher) return;
-			if (!existsSync(THEME_CONFIG_PATH)) return;
+			const themeConfigFile = getThemeConfigFile();
+			if (!existsSync(themeConfigFile)) return;
 			try {
-				watcher = watchFile(THEME_CONFIG_PATH, {persistent: false}, () => {
+				watcher = watchFile(themeConfigFile, {persistent: false}, () => {
 					scheduleReload();
 				});
 				watcher.on('error', () => {
 					// File may be replaced atomically; re-arm later.
 					try {
 						watcher?.close();
-					} catch {
-						// ignore
+					} catch (closeErr) {
+						log.debug('Error closing watcher on file error', {
+							error: closeErr instanceof Error ? closeErr.message : String(closeErr),
+						});
 					}
 					watcher = null;
 					setTimeout(startWatch, 200);
 				});
-			} catch {
-				// watch unsupported or race during write — retry
+			} catch (watchErr) {
+				log.debug('Watch unsupported or race during write, retrying', {
+					error: watchErr instanceof Error ? watchErr.message : String(watchErr),
+				});
 				setTimeout(startWatch, 300);
 			}
 		};
@@ -147,8 +154,10 @@ export function ThemeProvider({children}: ThemeProviderProps) {
 			if (debounceTimer) clearTimeout(debounceTimer);
 			try {
 				watcher?.close();
-			} catch {
-				// ignore
+			} catch (closeErr) {
+				log.debug('Error closing watcher on unmount', {
+					error: closeErr instanceof Error ? closeErr.message : String(closeErr),
+				});
 			}
 		};
 	}, []);

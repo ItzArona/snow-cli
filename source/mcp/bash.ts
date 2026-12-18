@@ -1,4 +1,4 @@
-import {exec, spawn, spawnSync} from 'child_process';
+import {spawn, spawnSync} from 'child_process';
 // Type definitions
 import type {CommandExecutionResult} from './types/bash.types.js';
 // Utility functions
@@ -14,7 +14,18 @@ import {
 	registerInputCallback,
 	flushOutputBuffer,
 } from '../hooks/execution/useTerminalExecutionState.js';
+// Static import is required here: the background process id must be captured
+// synchronously so the child process 'close'/'error' handler can always update
+// its status. A dynamic import().then() can resolve after 'close' has already
+// fired, leaving a permanently "running" zombie entry in the panel.
+import {
+	addBackgroundProcess,
+	updateBackgroundProcessStatus,
+} from '../hooks/execution/useBackgroundProcesses.js';
 import {logger} from '../utils/core/logger.js';
+
+const log = logger.child('mcp:bash');
+
 // SSH support
 import {SSHClient, parseSSHUrl} from '../utils/ssh/sshClient.js';
 import {
@@ -26,15 +37,24 @@ import {bashOutputSummaryAgent} from '../agents/bashOutputSummaryAgent.js';
 import {getDisableBashAiSummary} from '../utils/config/projectSettings.js';
 import {getConversationContext} from '../utils/codebase/conversationContext.js';
 import {buildSessionIdentityEnv} from '../utils/execution/sessionIdentityEnv.js';
+import {getTerminalShellPreference} from '../utils/config/unifiedSettings.js';
 
 // Global flag to track if command should be moved to background
 let shouldMoveToBackground = false;
+// Number of local command executions currently alive. The Ctrl+B handler is
+// dispatched through a dynamic import, so the request can arrive after the
+// target command already exited. Ignoring requests when nothing is running
+// prevents the stale flag from backgrounding the NEXT command.
+let activeLocalExecutionCount = 0;
 
 /**
  * Mark command to be moved to background
  * Called from UI when Ctrl+B is pressed
  */
 export function markCommandAsBackgrounded() {
+	if (activeLocalExecutionCount <= 0) {
+		return;
+	}
 	shouldMoveToBackground = true;
 }
 
@@ -89,7 +109,7 @@ export class TerminalCommandService {
 
 			return summarizedResult;
 		} catch (error) {
-			logger.warn(
+			log.warn(
 				'terminal-execute: summarize in bash service failed, fallback to original',
 				error,
 			);
@@ -201,14 +221,25 @@ export class TerminalCommandService {
 		shell: 'pwsh' | 'powershell' | 'cmd';
 		isPowerShell: boolean;
 	} {
-		const candidates: Array<'pwsh' | 'powershell' | 'cmd'> = [];
-		if (preferred === 'pwsh') {
-			candidates.push('pwsh', 'powershell', 'cmd');
-		} else if (preferred === 'powershell') {
-			candidates.push('powershell', 'pwsh', 'cmd');
-		} else {
-			candidates.push('powershell', 'pwsh', 'cmd');
-		}
+		const userPref = getTerminalShellPreference(
+			this.workingDirectory,
+		).toLowerCase();
+		const primary: 'pwsh' | 'powershell' | 'cmd' =
+			userPref === 'cmd' || userPref === 'pwsh' || userPref === 'powershell'
+				? userPref
+				: preferred === 'pwsh'
+				? 'pwsh'
+				: 'powershell';
+
+		const fallbacks: Array<'pwsh' | 'powershell' | 'cmd'> = [
+			'pwsh',
+			'powershell',
+			'cmd',
+		];
+		const candidates: Array<'pwsh' | 'powershell' | 'cmd'> = [
+			primary,
+			...fallbacks.filter(s => s !== primary),
+		];
 
 		for (const candidate of candidates) {
 			try {
@@ -235,8 +266,12 @@ export class TerminalCommandService {
 				if (!probe.error) {
 					return {shell: candidate, isPowerShell: true};
 				}
-			} catch {
+			} catch (error) {
 				// Ignore probe errors and continue fallback.
+				log.debug('Failed to probe PowerShell candidate shell', {
+					candidate,
+					error,
+				});
 			}
 		}
 
@@ -366,9 +401,23 @@ export class TerminalCommandService {
 			// Register child process for cleanup
 			processManager.register(childProcess);
 
+			// Track this execution so a delayed Ctrl+B request cannot leak onto
+			// a later command after this one has already finished.
+			activeLocalExecutionCount += 1;
+			let executionCounted = true;
+			const releaseExecutionSlot = () => {
+				if (!executionCounted) {
+					return;
+				}
+				executionCounted = false;
+				activeLocalExecutionCount = Math.max(0, activeLocalExecutionCount - 1);
+				if (activeLocalExecutionCount === 0) {
+					resetBackgroundFlag();
+				}
+			};
+
 			// Setup abort signal handler if provided
 			let abortHandler: (() => void) | undefined;
-			let killTimeout: NodeJS.Timeout | null = null;
 			if (abortSignal) {
 				abortHandler = () => {
 					// CRITICAL: Set abort flag first to stop data processing immediately
@@ -385,34 +434,8 @@ export class TerminalCommandService {
 					childProcess.stderr?.pause();
 
 					if (childProcess.pid && !childProcess.killed) {
-						// Kill the process immediately when abort signal is triggered
-						try {
-							if (process.platform === 'win32') {
-								// Windows: Use taskkill to kill entire process tree
-								exec(`taskkill /PID ${childProcess.pid} /T /F 2>NUL`, {
-									windowsHide: true,
-								});
-							} else {
-								// Unix: Send SIGTERM first, then SIGKILL immediately as fallback
-								// For commands like 'find' that produce massive output,
-								// we need immediate termination
-								childProcess.kill('SIGTERM');
-
-								// Force SIGKILL after a very short delay (100ms) to ensure termination
-								// This is necessary because SIGTERM may be ignored or delayed
-								killTimeout = setTimeout(() => {
-									if (!childProcess.killed) {
-										try {
-											childProcess.kill('SIGKILL');
-										} catch {
-											// Ignore errors
-										}
-									}
-								}, 100);
-							}
-						} catch {
-							// Ignore errors if process already dead
-						}
+						// Kill the process and its entire process tree via processManager
+						processManager.killProcess(childProcess);
 					}
 				};
 				abortSignal.addEventListener('abort', abortHandler);
@@ -454,17 +477,7 @@ export class TerminalCommandService {
 
 					// Kill the underlying process tree so we don't keep waiting on streams.
 					if (childProcess.pid && !childProcess.killed) {
-						try {
-							if (process.platform === 'win32') {
-								exec(`taskkill /PID ${childProcess.pid} /T /F 2>NUL`, {
-									windowsHide: true,
-								});
-							} else {
-								childProcess.kill('SIGTERM');
-							}
-						} catch {
-							// Ignore.
-						}
+						processManager.killProcess(childProcess);
 					}
 
 					const timeoutError: any = new Error(
@@ -523,19 +536,12 @@ export class TerminalCommandService {
 					return null;
 				};
 
-				// Add to background processes if PID available
-				if (childProcess.pid) {
-					import('../hooks/execution/useBackgroundProcesses.js')
-						.then(({addBackgroundProcess}) => {
-							backgroundProcessId = addBackgroundProcess(
-								command,
-								childProcess.pid!,
-							);
-						})
-						.catch(() => {
-							// Ignore error if module not available
-						});
-				}
+				// NOTE: Do NOT register the process here. Every foreground command
+				// (git status, echo, etc.) would otherwise be recorded as a
+				// "background process" and pollute the background panel / busy
+				// indicator. Registration happens only when the user actually
+				// moves the running command to the background (Ctrl+B), see the
+				// backgroundCheckInterval below.
 
 				// Check for input prompt periodically when output stops
 				inputCheckInterval = setInterval(() => {
@@ -571,6 +577,17 @@ export class TerminalCommandService {
 						if (inputCheckInterval) clearInterval(inputCheckInterval);
 
 						resetBackgroundFlag();
+
+						// Register the process ONLY when it is actually moved to
+						// the background. The id is captured synchronously so the
+						// 'close'/'error' handlers below can always update status.
+						if (childProcess.pid) {
+							backgroundProcessId = addBackgroundProcess(
+								command,
+								childProcess.pid,
+							);
+						}
+
 						// Resolve immediately with partial output
 						resolve({
 							stdout:
@@ -617,10 +634,11 @@ export class TerminalCommandService {
 					if (inputCheckInterval) clearInterval(inputCheckInterval);
 					registerInputCallback(null);
 					setTerminalNeedsInput(false);
+					releaseExecutionSlot();
 
 					// Enhanced error logging for debugging spawn failures
 					const errnoError = error as NodeJS.ErrnoException;
-					logger.error('Spawn process failed', {
+					log.error('Spawn process failed', {
 						command,
 						errorMessage: error.message,
 						errorCode: errnoError.code,
@@ -629,48 +647,32 @@ export class TerminalCommandService {
 						cwd: this.workingDirectory,
 					});
 
-					// Update process status
+					// Update process status (only registered when backgrounded)
 					if (backgroundProcessId) {
-						import('../hooks/execution/useBackgroundProcesses.js')
-							.then(({updateBackgroundProcessStatus}) => {
-								updateBackgroundProcessStatus(
-									backgroundProcessId!,
-									'failed',
-									1,
-								);
-							})
-							.catch(() => {});
+						updateBackgroundProcessStatus(backgroundProcessId, 'failed', 1);
 					}
 					reject(error);
 				});
 
 				childProcess.on('close', (code, signal) => {
 					safeClearTimeout();
-					// Clean up kill timeout to prevent memory leaks
-					if (killTimeout) {
-						clearTimeout(killTimeout);
-						killTimeout = null;
-					}
 					clearInterval(backgroundCheckInterval);
 					if (inputCheckInterval) clearInterval(inputCheckInterval);
 					registerInputCallback(null);
 					setTerminalNeedsInput(false);
+					releaseExecutionSlot();
 
 					// PERFORMANCE: Flush any remaining buffered output before command ends
 					flushOutputBuffer();
 
-					// Update process status
+					// Update process status (only registered when backgrounded)
 					if (backgroundProcessId) {
 						const status = code === 0 ? 'completed' : 'failed';
-						import('../hooks/execution/useBackgroundProcesses.js')
-							.then(({updateBackgroundProcessStatus}) => {
-								updateBackgroundProcessStatus(
-									backgroundProcessId!,
-									status,
-									code || undefined,
-								);
-							})
-							.catch(() => {});
+						updateBackgroundProcessStatus(
+							backgroundProcessId,
+							status,
+							code || undefined,
+						);
 					}
 
 					// Clean up abort handlers

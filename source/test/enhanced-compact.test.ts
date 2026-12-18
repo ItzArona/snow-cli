@@ -566,6 +566,13 @@ test('turn-limit error does not enter generic HTTP retry even if error text cont
 		withRetry: (fn: () => Promise<void>, options: any) => Promise<void>;
 	}>(new URL('../utils/core/retryUtils.ts', import.meta.url), {
 		logger: {error() {}},
+		IDLE_TIMEOUT_CATEGORY_ID: 'idle_timeout',
+		matchesRetryKeywords: () => false,
+		resolveRetryRules: () => ({
+			always: false,
+			enabledCategories: new Set(),
+			keywords: [],
+		}),
 	});
 	let calls = 0;
 	await t.throwsAsync(
@@ -644,6 +651,8 @@ for (const scenario of ['turn', 'skip', 'hook', 'disabled', 'token'] as const)
 			{
 				...policy,
 				cleanToolCallPairs,
+				isCompressionAborted: (result: unknown) =>
+					Boolean(result && (result as {aborted?: boolean}).aborted === true),
 				getSnowConfig: () => config,
 				sessionManager: {getCurrentSession: () => current},
 				compressionCoordinator: {

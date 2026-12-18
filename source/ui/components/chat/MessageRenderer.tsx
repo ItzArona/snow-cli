@@ -15,14 +15,10 @@ import {toCodePoints, visualWidth} from '../../../utils/core/textUtils.js';
 import {getCompressionSummaryDisplay} from '../../../utils/ui/compressionSummaryDisplay.js';
 import type {ThinkDisplayMode} from '../../../utils/config/themeConfig.js';
 import {getToolStatusIcon} from '../special/toolIcons.js';
+import {cleanThinkingContent} from '../../../hooks/conversation/utils/thinkingExtractor.js';
+import {logger} from '../../../utils/core/logger.js';
 
-/**
- * Clean thinking content by removing XML-like tags
- * Some third-party APIs may include </think> or <thinking></thinking> tags
- */
-function cleanThinkingContent(content: string): string {
-	return content.replace(/\s*<\/?think(?:ing)?>\s*/gi, '').trim();
-}
+const log = logger.child('ui:MessageRenderer');
 
 /**
  * Compact thinking content for display in compact mode.
@@ -551,8 +547,13 @@ function MessageRendererImpl({
 														/>
 													);
 												}
-											} catch {
-												// Not JSON, continue with normal rendering
+											} catch (e) {
+												log.debug(
+													'Tool result content is not HookError JSON, rendering standard output',
+													{
+														error: e instanceof Error ? e.message : String(e),
+													},
+												);
 											}
 
 											// For tool messages with status, render as plain text with color
@@ -741,7 +742,8 @@ function MessageRendererImpl({
 										message.toolCall.name === 'filesystem-create' &&
 										!message.toolCall.arguments.isBatch &&
 										message.toolCall.arguments.content &&
-										message.messageStatus === 'pending' && (
+										(message.messageStatus === 'pending' ||
+											message.restoredFromSession === true) && (
 											<Box marginTop={1}>
 												<DiffViewer
 													newContent={message.toolCall.arguments.content}
@@ -751,10 +753,12 @@ function MessageRendererImpl({
 										)}
 									{message.toolCall &&
 										(message.toolCall.name === 'filesystem-edit' ||
-											message.toolCall.name === 'filesystem-replaceedit') &&
+											message.toolCall.name === 'filesystem-replaceedit' ||
+											message.toolCall.name === 'filesystem-copy') &&
 										typeof message.toolCall.arguments.oldContent === 'string' &&
 										typeof message.toolCall.arguments.newContent === 'string' &&
-										message.messageStatus === 'pending' && (
+										(message.messageStatus === 'pending' ||
+											message.restoredFromSession === true) && (
 											<Box marginTop={1}>
 												<DiffViewer
 													oldContent={message.toolCall.arguments.oldContent}
@@ -772,14 +776,16 @@ function MessageRendererImpl({
 												/>
 											</Box>
 										)}
-									{/* Show batch edit results (pending only — success uses tool result) */}
+									{/* Show batch edit results (pending, or restored from session history) */}
 									{message.toolCall &&
 										(message.toolCall.name === 'filesystem-edit' ||
-											message.toolCall.name === 'filesystem-replaceedit') &&
+											message.toolCall.name === 'filesystem-replaceedit' ||
+											message.toolCall.name === 'filesystem-copy') &&
 										message.toolCall.arguments.isBatch &&
 										message.toolCall.arguments.batchResults &&
 										Array.isArray(message.toolCall.arguments.batchResults) &&
-										message.messageStatus === 'pending' && (
+										(message.messageStatus === 'pending' ||
+											message.restoredFromSession === true) && (
 											<Box marginTop={1} flexDirection="column">
 												{message.toolCall.arguments.batchResults.map(
 													(fileResult: any, index: number) => {
@@ -820,13 +826,14 @@ function MessageRendererImpl({
 												)}
 											</Box>
 										)}
-									{/* Show batch create results (pending only — success uses tool result) */}
+									{/* Show batch create results (pending, or restored from session history) */}
 									{message.toolCall &&
 										message.toolCall.name === 'filesystem-create' &&
 										message.toolCall.arguments.isBatch &&
 										message.toolCall.arguments.batchResults &&
 										Array.isArray(message.toolCall.arguments.batchResults) &&
-										message.messageStatus === 'pending' && (
+										(message.messageStatus === 'pending' ||
+											message.restoredFromSession === true) && (
 											<Box marginTop={1} flexDirection="column">
 												{message.toolCall.arguments.batchResults.map(
 													(fileResult: any, index: number) => {

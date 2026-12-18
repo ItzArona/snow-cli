@@ -1,7 +1,10 @@
 import type {Message} from '../../../ui/components/chat/MessageList.js';
 import type {CompressionStatus} from '../../../ui/components/compression/CompressionStatus.js';
 import {getSnowConfig} from '../../../utils/config/apiConfig.js';
-import {performAutoCompression} from '../../../utils/core/autoCompress.js';
+import {
+	performAutoCompression,
+	isCompressionAborted,
+} from '../../../utils/core/autoCompress.js';
 import {sessionManager} from '../../../utils/session/sessionManager.js';
 import {compressionCoordinator} from '../../../utils/core/compressionCoordinator.js';
 import {cleanToolCallPairs} from '../../../utils/core/toolCallPairs.js';
@@ -78,12 +81,25 @@ export async function handleAutoCompression(
 				requireTurnReduction: decision.turnLimit,
 			},
 		);
+		// 用户按 ESC 中止了压缩：直接返回未压缩结果，不更新消息/上下文，也不回退到 emergency。
+		if (isCompressionAborted(compressionResult)) {
+			options.onCompressionStatus?.(null);
+			options.setIsAutoCompressing?.(false);
+			return {compressed: false, hookFailed: false};
+		}
+
 		if (!compressionResult && decision.mode === 'balanced') {
 			compressionResult = await performAutoCompression(
 				session?.id,
 				onStatusUpdate,
 				{mode: 'emergency', requireTurnReduction: decision.turnLimit},
 			);
+		}
+
+		if (isCompressionAborted(compressionResult)) {
+			options.onCompressionStatus?.(null);
+			options.setIsAutoCompressing?.(false);
+			return {compressed: false, hookFailed: false};
 		}
 
 		// Only clear status on success/hookFailed;
@@ -102,7 +118,7 @@ export async function handleAutoCompression(
 			};
 		}
 
-		if (compressionResult) {
+		if (compressionResult && !isCompressionAborted(compressionResult)) {
 			options.clearSavedMessages?.();
 			options.setMessages(compressionResult.uiMessages);
 			if (options.setRemountKey) {

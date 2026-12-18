@@ -4,6 +4,9 @@
 
 import {promises as fs} from 'fs';
 import * as path from 'path';
+import {logger} from '../../../utils/core/logger.js';
+
+const log = logger.child('mcp:aceCodeSearch.filesystem');
 
 /**
  * Default exclusion directories
@@ -21,6 +24,66 @@ export const DEFAULT_EXCLUDES = [
 	'out',
 	'.cache',
 	'vendor',
+	'AppData',
+	'Application Data',
+	'Local Settings',
+	'Library',
+	'.snow',
+	'.local',
+	'.cargo',
+	'.rustup',
+	'.npm',
+	'.nuget',
+	'.gradle',
+	'.m2',
+	'.vscode',
+	'.idea',
+	'.docker',
+	'.virtualenvs',
+	'venv',
+	'.venv',
+	'.pnpm-store',
+	'.yarn',
+	'.bun',
+	'.turbo',
+	'.pytest_cache',
+	'.mypy_cache',
+	'.ruff_cache',
+	'.dart_tool',
+	'.pub-cache',
+	'Pods',
+	'$RECYCLE.BIN',
+	'System Volume Information',
+	'WindowsApps',
+	'Recovery',
+	'MSOCache',
+	'.Trash',
+	'.Trashes',
+	'.ollama',
+	'proc',
+	'sys',
+	'dev',
+	'run',
+	'snap',
+	'.svelte-kit',
+	'.parcel-cache',
+	'.astro',
+	'.svn',
+	'.hg',
+	'bin',
+	'obj',
+	'.vs',
+	'CMakeFiles',
+	'.ninja',
+	'.ipynb_checkpoints',
+	'.tox',
+	'.nox',
+	'.swc',
+	'.vite',
+	'.android',
+	'.kotlin',
+	'.codeql',
+	'.sonarlint',
 ];
 
 /**
@@ -183,8 +246,11 @@ export async function loadExclusionPatterns(
 				}
 			}
 		}
-	} catch {
-		// .gitignore doesn't exist or cannot be read, skip
+	} catch (e) {
+		log.debug('.gitignore does not exist or cannot be read, skipping', {
+			basePath,
+			error: e instanceof Error ? e.message : String(e),
+		});
 	}
 
 	// Load .snowignore if exists
@@ -203,8 +269,11 @@ export async function loadExclusionPatterns(
 				}
 			}
 		}
-	} catch {
-		// .snowignore doesn't exist or cannot be read, skip
+	} catch (e) {
+		log.debug('.snowignore does not exist or cannot be read, skipping', {
+			basePath,
+			error: e instanceof Error ? e.message : String(e),
+		});
 	}
 
 	return patterns;

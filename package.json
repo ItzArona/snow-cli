@@ -1,6 +1,6 @@
 {
 	"name": "snow-ai",
-	"version": "0.8.35",
+	"version": "0.9.21",
 	"description": "Agentic coding in your terminal",
 	"license": "MIT",
 	"bin": {
@@ -43,6 +43,10 @@
 		"prepublishOnly": "npm run build",
 		"postinstall": "node scripts/postinstall.cjs",
 		"test": "prettier --check . && xo && ava",
+		"test:unit": "ava source/test/unit/**/*.ts",
+		"test:integration": "ava source/test/integration/**/*.ts",
+		"test:tui": "ava source/test/tui/**/*.tsx",
+		"test:run": "ava",
 		"lint": "xo",
 		"format": "prettier --write ."
 	},
@@ -51,16 +55,10 @@
 		"scripts"
 	],
 	"dependencies": {
-		"@microsoft/signalr": "^10.0.0",
 		"@modelcontextprotocol/client": "^2.0.0",
 		"@modelcontextprotocol/node": "^2.0.0",
 		"@vscode/ripgrep": "^1.18.0",
-		"abort-controller": "^3.0.0",
-		"eventsource": "^2.0.2",
-		"fetch-cookie": "^3.0.1",
-		"node-fetch": "^2.7.0",
 		"ssh2": "^1.17.0",
-		"tough-cookie": "^6.0.0",
 		"ws": "^8.14.2"
 	},
 	"devDependencies": {
@@ -164,8 +162,13 @@
 			"ts": "module",
 			"tsx": "module"
 		},
+		"timeout": "30s",
+		"environmentVariables": {
+			"TS_NODE_TRANSPILE_ONLY": "true"
+		},
 		"nodeArguments": [
-			"--loader=ts-node/esm"
+			"--loader=ts-node/esm",
+			"--loader=./scripts/test-loader.mjs"
 		]
 	},
 	"xo": {

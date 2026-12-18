@@ -1,11 +1,16 @@
-import {homedir} from 'os';
 import {join} from 'path';
 import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'fs';
 import type {ThemeType, ThemeColors} from '../../ui/themes/index.js';
 import {configEvents} from './configEvents.js';
+import {getGlobalSnowDir} from '../core/snowContext.js';
 
-const CONFIG_DIR = join(homedir(), '.snow');
-const THEME_CONFIG_FILE = join(CONFIG_DIR, 'theme.json');
+export function getThemeConfigDir(): string {
+	return getGlobalSnowDir().native;
+}
+
+export function getThemeConfigFile(): string {
+	return join(getThemeConfigDir(), 'theme.json');
+}
 
 /** Status keys for tool-call title prefixes. */
 export type ToolStatusIconKey =
@@ -58,6 +63,12 @@ interface ThemeConfig {
 	theme: ThemeType;
 	customColors?: ThemeColors;
 	simpleMode?: boolean;
+	/**
+	 * Chat screen render mode.
+	 * - classic: inline renderer, history is appended to terminal scrollback (default)
+	 * - fullscreen: alternate-screen TUI with virtual scrolling (bounded memory)
+	 */
+	tuiMode?: TuiMode;
 	diffOpacity?: number;
 	toolDisplayMode?: ToolDisplayMode;
 	thinkDisplayMode?: ThinkDisplayMode;
@@ -72,6 +83,7 @@ interface ThemeConfig {
 
 export type ToolDisplayMode = 'full' | 'compact' | 'hidden';
 export type ThinkDisplayMode = 'full' | 'compact';
+export type TuiMode = 'classic' | 'fullscreen';
 
 const DEFAULT_CONFIG: ThemeConfig = {
 	theme: 'tiffany',
@@ -83,8 +95,9 @@ const DEFAULT_CONFIG: ThemeConfig = {
 };
 
 function ensureConfigDirectory(): void {
-	if (!existsSync(CONFIG_DIR)) {
-		mkdirSync(CONFIG_DIR, {recursive: true});
+	const dir = getThemeConfigDir();
+	if (!existsSync(dir)) {
+		mkdirSync(dir, {recursive: true});
 	}
 }
 
@@ -93,14 +106,15 @@ function ensureConfigDirectory(): void {
  */
 export function loadThemeConfig(): ThemeConfig {
 	ensureConfigDirectory();
+	const configFile = getThemeConfigFile();
 
-	if (!existsSync(THEME_CONFIG_FILE)) {
+	if (!existsSync(configFile)) {
 		saveThemeConfig(DEFAULT_CONFIG);
 		return DEFAULT_CONFIG;
 	}
 
 	try {
-		const configData = readFileSync(THEME_CONFIG_FILE, 'utf-8');
+		const configData = readFileSync(configFile, 'utf-8');
 		const config = JSON.parse(configData);
 		return {
 			...DEFAULT_CONFIG,
@@ -117,10 +131,11 @@ export function loadThemeConfig(): ThemeConfig {
  */
 export function saveThemeConfig(config: ThemeConfig): void {
 	ensureConfigDirectory();
+	const configFile = getThemeConfigFile();
 
 	try {
 		const configData = JSON.stringify(config, null, 2);
-		writeFileSync(THEME_CONFIG_FILE, configData, 'utf-8');
+		writeFileSync(configFile, configData, 'utf-8');
 	} catch (error) {
 		console.error('Failed to save theme config:', error);
 	}
@@ -174,6 +189,23 @@ export function getSimpleMode(): boolean {
 export function setSimpleMode(simpleMode: boolean): void {
 	const config = loadThemeConfig();
 	saveThemeConfig({...config, simpleMode});
+}
+
+/**
+ * Get chat screen render mode. Defaults to the classic inline renderer.
+ */
+export function getTuiMode(): TuiMode {
+	const config = loadThemeConfig();
+	return config.tuiMode === 'fullscreen' ? 'fullscreen' : 'classic';
+}
+
+/**
+ * Set chat screen render mode, persist it and notify subscribers.
+ */
+export function setTuiMode(tuiMode: TuiMode): void {
+	const config = loadThemeConfig();
+	saveThemeConfig({...config, tuiMode});
+	configEvents.emitConfigChange({type: 'tuiMode', value: tuiMode});
 }
 
 /**

@@ -360,7 +360,10 @@ export const en: TranslationKeys = {
 		responsesReasoningMode: 'Responses Reasoning Mode:',
 		responsesReasoningModeNone: 'None',
 		responsesVerbosity: 'Responses Verbosity:',
-		responsesFastMode: 'Responses Fast Mode (priority):',
+		responsesServiceTier: 'Responses Service Tier:',
+		responsesServiceTierNotUsed: 'Not Used (default)',
+		responsesServiceTierFast: 'fast (priority)',
+		responsesServiceTierUltrafast: 'ultrafast',
 		responsesWebSocket: 'Responses WebSocket Mode:',
 		chatThinkingEnabled: 'Chat Thinking (DeepSeek):',
 		chatReasoningEffort: 'Chat Reasoning Effort:',
@@ -387,6 +390,7 @@ export const en: TranslationKeys = {
 		streamIdleTimeoutSec: 'Stream Idle Timeout(sec):',
 		maxRetries: 'Max Retries:',
 		retryDelayMs: 'Retry Delay (ms):',
+		terminalShell: 'Terminal Shell:',
 		toolResultTokenLimit: 'Tool Result Limit (%):',
 		toolResultTokenLimitHint:
 			'Algorithm: maxContextTokens × {percentage}% = {actualLimit} tokens',
@@ -468,7 +472,7 @@ export const en: TranslationKeys = {
 		groupExpandHint: '(Press Enter to expand/collapse)',
 		scopeSelectTitle: 'API & Model Configuration',
 		scopeSelectSubtitle:
-			'Choose what to configure: the LLM model, or the independent decision models',
+			'Choose what to configure: the LLM model, the independent decision models, or the retry policy',
 		llmConfigEntry: 'Configure LLM Model',
 		llmConfigEntrySubtitle:
 			'API connection, request method, models, reasoning, token & timeout',
@@ -476,6 +480,43 @@ export const en: TranslationKeys = {
 		decisionModelConfig: 'Decision Models',
 		decisionModelConfigSubtitle:
 			'Manage independent decision models (multiple entries, only one active)',
+		retryPolicyConfig: 'Retry Policy',
+		retryPolicyConfigSubtitle:
+			'Choose which errors are retried (applies to all profiles)',
+	},
+	retryPolicy: {
+		title: 'Retry Policy',
+		subtitle:
+			'Configure which errors are retried. Applies to all API profiles; changes are saved automatically. Max retries and retry delay are still set per profile.',
+		alwaysLabel: 'Retry any error',
+		alwaysHint:
+			'When enabled, any error is retried regardless of the categories below. Still capped by Max retries; aborted or cancelled requests are never retried.',
+		categoriesTitle: 'Retryable error categories',
+		categoryLabels: {
+			overloaded: 'Overloaded (529)',
+			network: 'Network',
+			rateLimit: 'Rate limit (429)',
+			serverError: 'Server error (5xx)',
+			unavailable: 'Service unavailable',
+			terminated: 'Connection terminated',
+			stream: 'Stream errors',
+			idleTimeout: 'Stream idle timeout',
+			toolCallJson: 'Malformed tool call JSON',
+		},
+		defaultKeywordsPrefix: 'Default: ',
+		customKeywordsLabel: 'Extra keywords',
+		customKeywordsHint:
+			'Comma-separated, matched against the error message in addition to the enabled categories (case-insensitive substring; pure numbers match whole numbers only)',
+		notSet: 'Not set',
+		navigationHint:
+			'↑↓ Navigate · Space toggle · Enter edit keywords · R restore default keywords · Esc Back',
+		editingHint:
+			'←→↑↓ Move cursor · Home/End line start/end · Ctrl+U clear · Enter save · Esc cancel',
+		emptyMeansDefault: 'Leave empty to use the default keywords',
+		saved: 'Retry policy saved',
+		saveError: 'Failed to save retry policy',
+		summaryAlways: 'Current: retry any error',
+		summaryCategories: 'Current: {enabled}/{total} categories enabled',
 	},
 	// Decision Models Screen
 	decisionModels: {
@@ -496,8 +537,9 @@ export const en: TranslationKeys = {
 		navigationHint: '↑↓ Navigate · ←→ Switch action · Enter Confirm · Esc Back',
 		addNewTitle: 'Add Decision Model',
 		editTitle: 'Edit Decision Model',
+		providerLabel: 'Provider:',
 		nameLabel: 'Name:',
-		namePlaceholder: 'e.g. Jev (OpenRouter)',
+		namePlaceholder: 'e.g. Jev (TypeSafe) / OpenAI Decisions',
 		baseUrlLabel: 'Base URL:',
 		baseUrlModeLabel: 'Base URL Mode:',
 		apiKeyLabel: 'API Key:',
@@ -663,7 +705,34 @@ export const en: TranslationKeys = {
 		confirmHint: 'Press the same key again to confirm • Esc: Cancel',
 		// Navigation hints
 		listNavigationHint:
-			'↑↓: Navigate • Space: Toggle • A: Add • D: Delete • R: Reset • Esc: Back',
+			'↑↓: Navigate • Space: Toggle • A: Add • D: Delete • R: Reset • Tab: Switch tab • Esc: Back',
+		// Decision model assist tab
+		assistTab: 'Decision model assist',
+		rulesTab: 'Command rules',
+		assistTitle: 'Decision model assist',
+		assistInfo:
+			'Let a decision model judge a command that matched a sensitive rule before the confirmation prompt shows up.',
+		assistToggle: 'Enable decision model assist',
+		assistToggleInfo:
+			'Off by default. While off, sensitive commands keep the plain confirmation prompt.',
+		assistModel: 'Decision model',
+		assistModelInfo: 'Only configured decision models can be selected here.',
+		assistModelEmpty:
+			'No decision model configured yet. Add one in API settings → Decision models first.',
+		assistModelNone: 'Not selected',
+		assistDelegate: 'Let the decision model handle the gate',
+		assistDelegateInfo:
+			'When on, an allow verdict runs the command directly and a deny verdict rejects it, without showing the prompt.',
+		assistAskOnDeny: 'Still ask me when denied',
+		assistAskOnDenyInfo:
+			'Off by default; only available while delegated. An allow verdict still runs directly, while a deny verdict shows the confirmation prompt so you decide whether to run it.',
+		assistModelUnavailable: 'Unavailable',
+		assistModelUnavailableInfo:
+			'The selected decision model was deleted; the assist stays idle until another one is selected.',
+		assistSaveSuccess: 'Saved decision model assist settings.',
+		assistSaveError: 'Failed to save decision model assist settings',
+		assistTabHint:
+			'Tab: Switch tab • ↑↓: Navigate • Enter/Space: Toggle • Esc: Back',
 	},
 	themeSettings: {
 		title: 'Theme Settings',
@@ -747,6 +816,40 @@ export const en: TranslationKeys = {
 		savedInfo: 'Privacy settings saved',
 		back: '← Back',
 		backInfo: 'Return to main menu',
+		customRules: 'Custom Rules',
+		customRulesInfo:
+			'Manage user-defined regex masking rules, applied in both local and API modes',
+		customRulesBackInfo: 'Return to privacy settings',
+		addRule: '+ Add rule',
+		addRuleInfo: 'Create a new regex masking rule',
+		ruleEmptyList: 'No custom rules yet',
+		ruleNameLabel: 'Name',
+		ruleNameInfo: 'Rule name used for display and identification (required)',
+		rulePatternLabel: 'Pattern',
+		rulePatternInfo:
+			'JavaScript regular expression; a leading (?i)/(?m)/(?s) flag and (?P<name>...) groups are also accepted',
+		ruleGroupLabel: 'Capture group',
+		ruleGroupInfo: 'Capture group to mask; 0 masks the whole match',
+		ruleGroupInvalid: 'Capture group must be a non-negative integer',
+		ruleReplacementLabel: 'Replacement',
+		ruleReplacementInfo:
+			'Literal replacement text; leave empty to mask every character with *',
+		ruleReplacementEmpty: '(mask with *)',
+		ruleEnabledLabel: 'Status',
+		ruleEnabledInfo: 'Disabled rules are kept but not applied',
+		ruleSampleLabel: 'Test sample',
+		ruleSampleInfo:
+			'Enter sample text to preview the masking result of this rule (not saved)',
+		ruleSampleResult: 'Preview',
+		ruleSave: 'Save rule',
+		ruleSaveInfo: 'Validate and save this rule to the selected location',
+		ruleDelete: 'Delete rule',
+		ruleDeleteConfirm: 'Press Enter again to confirm deletion',
+		ruleDeleteInfo: 'Remove this rule permanently',
+		ruleCancel: '← Back without saving',
+		ruleCancelInfo: 'Discard changes and return to the rule list',
+		ruleSaved: 'Custom rule saved',
+		ruleDeleted: 'Custom rule deleted',
 	},
 	customTheme: {
 		title: 'Custom Theme Editor',
@@ -766,6 +869,25 @@ export const en: TranslationKeys = {
 		userMessagePreview: 'User message preview',
 		userMessageSample: 'Check if userMessageBackground looks right.',
 		colorHint: 'Press Enter to edit this color',
+		studioMode: 'Studio Sliders',
+		expertMode: 'Expert Overrides',
+		modeToggleHint: '(Tab to switch)',
+		keyNavHint: '↑↓ Select | ←→ Slide (Shift fast) | S Save | ESC Exit',
+		apcaRatingPass: 'PASS',
+		apcaRatingWeak: 'WEAK',
+		apcaLabel: 'APCA Contrast Score',
+		fieldHue: 'Hue',
+		fieldChroma: 'Chroma',
+		fieldMood: 'Base Mood',
+		fieldLuminanceBias: 'Luminance Bias',
+		fieldDiffHarmony: 'Diff Harmony',
+		fieldDiffIntensity: 'Diff Intensity',
+		diffHarmonyAdaptive: 'Adaptive Gravitation',
+		diffHarmonyClassic: 'Classic Red/Green',
+		diffHarmonyAccessible: 'Accessible Blue/Orange',
+		sampleCodeFilename: 'themeEngine.ts',
+		sampleOldCode: 'const diffBg = "#300000"; // legacy static',
+		sampleNewCode: 'const diffBg = deriveHarmonicDiff({ hue });',
 	},
 	helpPanel: {
 		title: '🔰 Keyboard Shortcuts & Help',
@@ -804,47 +926,6 @@ export const en: TranslationKeys = {
 		tipShowCommands: 'Type / to see all available commands',
 		tipInterrupt: 'Press ESC during AI response to interrupt',
 		closeHint: 'Press ESC to close this help panel',
-	},
-	connectionPanel: {
-		errorPrefix: 'Error: ',
-		loggingIn: 'Logging in...',
-		connectingToHub: 'Connecting to hub...',
-		connectedSuccessfully: 'Connected successfully',
-		title: 'Instance Connection',
-		statusLabel: 'Status:',
-		statusConnected: 'Connected',
-		statusConnecting: 'Connecting',
-		statusDisconnected: 'Disconnected',
-		savedConfigFound: '✓ Found saved connection config',
-		apiUrlLabel: 'API URL:',
-		usernameLabel: 'Username:',
-		instanceLabel: 'Instance:',
-		savedConfigHint: 'Press Enter to continue with saved config, Esc to cancel',
-		confirmDeletePrefix: 'Press',
-		confirmDeleteSuffix: 'again to confirm delete',
-		clearSavedPrefix: 'Press',
-		clearSavedSuffix: 'to clear saved config',
-		apiBaseUrlLabel: 'API Base URL:',
-		apiBaseUrlPlaceholder: 'Enter API URL...',
-		enterContinueEscCancel: 'Press Enter to continue, Esc to cancel',
-		authenticationTitle: 'Authentication',
-		usernameFieldLabel: 'Username: ',
-		usernamePlaceholder: 'Enter username...',
-		passwordFieldLabel: 'Password: ',
-		passwordPlaceholder: 'Enter password...',
-		enterContinueEscBack: '↑↓ switch fields, Enter to continue, Esc to go back',
-		instanceConfigTitle: 'Instance Configuration',
-		loggedInAs: '✓ Logged in as:',
-		instanceIdLabel: 'Instance ID: ',
-		instanceIdPlaceholder: 'Enter instance ID...',
-		instanceNameLabel: 'Instance Name: ',
-		instanceNamePlaceholder: 'Enter display name...',
-		enterConnectEscBack: '↑↓ switch fields, Enter to connect, Esc to go back',
-		pleaseWait: 'Please wait...',
-		connectedSuccessfullyWithIcon: '✓ Connected successfully!',
-		pressEscToClose: 'Press Esc to close',
-		useCommandPrefix: 'Use',
-		useCommandSuffix: 'command to disconnect',
 	},
 	telemetryPanel: {
 		title: 'OpenTelemetry Telemetry',
@@ -921,7 +1002,7 @@ export const en: TranslationKeys = {
 				'Clean up ~/.snow data: delete sessions, snapshots, logs by project or by age',
 			export: 'Export chat conversation to text file with save dialog',
 			config:
-				'Export or import Snow CLI YAML configuration. Usage: /config <export|import>',
+				'View/modify configuration or import/export. Usage: /config [status|set <key>=<val>|export|import]',
 			custom: 'Add custom command and save to ~/.snow/commands',
 			skills: 'Create skill template with documentation and examples',
 			skillsPicker:
@@ -937,15 +1018,22 @@ export const en: TranslationKeys = {
 				'Toggle codebase indexing for current project. Usage: /codebase [on|off|status]',
 			permissions: 'Manage always-approved tools permissions',
 			backend: 'Show background processes panel',
+			taskManager:
+				'Open the task manager to view Snow CLI resource usage and stop processes',
 			loop: 'Schedule recurring tasks by interval or daily time. Usage: /loop 5m <prompt> or /loop daily 09:30 <prompt>',
 			profiles: 'Switch configuration profiles',
 			models: 'Open the model switching panel',
+			oauth:
+				'Sign in with a subscription account (ChatGPT / Claude / Google / xAI)',
 			subAgentDepth: 'Set the maximum nested spawn depth for sub-agents',
 			vulnerabilityHunting:
 				'Toggle vulnerability hunting mode for security-focused code analysis',
 			autoFormat:
 				'Auto-formatting switch after file editing. Usage: /auto-format [on|off|status]',
+			toolCorrection:
+				'Toggle tool-call correction: the basic model repairs failed tool arguments and the call is retried. Usage: /tool-correction [on|off|status]',
 			simple: 'Toggle theme simple mode. Usage: /simple [on|off|status]',
+			tui: 'Switch chat UI between classic inline mode and full-screen TUI (fixed header/input, virtual scrolling, mouse wheel). Usage: /tui [fullscreen|classic|status]',
 			buddy:
 				'Manage your terminal companion. Usage: /buddy [hatch|pet|rename|set|say|mute|unmute|status|reset]',
 			toolSearch:
@@ -956,18 +1044,18 @@ export const en: TranslationKeys = {
 				'Toggle Image Compress mode (history -> PNG image for /compact and auto-compress)',
 			team: 'Toggle Agent Team mode - orchestrate multiple agents working together in independent Git worktrees',
 			ultraTodo:
-				'Toggle Ultra TODO mode - phase-gated task management with required completion checks',
+				'Toggle Ultra TODO mode (enabled by default) - phase-gated task management with required completion checks',
 			telemetry: 'Configure OpenTelemetry telemetry exporters and endpoint',
 			branch: 'Fork current conversation into a new branch',
 			worktree:
 				'Open Git branch management panel for switching, creating and deleting branches',
 			diff: 'Review file changes from a conversation in IDE diff view',
-			connect: 'Connect to a Snow Instance for AI processing',
-			disconnect: 'Disconnect from the current Snow Instance',
-			connectionStatus: 'Show current Snow Instance connection status',
+
 			newPrompt: 'Generate a refined prompt from your requirement using AI',
 			pixel: 'Open the terminal pixel editor',
 			games: 'Open the games panel - play built-in and plugin games',
+			connect:
+				'Connect Telegram / Feishu bots and use IM as a lightweight Snow CLI entry. Usage: /connect [status|on|off]',
 			btw: 'Ask a side-question while AI is working (temporary, no context saved)',
 			deepresearch:
 				'Run an autonomous multi-step web research workflow and save a cited markdown report to .snow/deepresearch/',
@@ -980,7 +1068,7 @@ export const en: TranslationKeys = {
 			thinkDisplay:
 				'Control thinking content display mode. Usage: /think-display [full|compact|status]',
 			speedometer:
-				'Toggle real-time speedometer to monitor token/s output rate. Usage: /speedometer [on|off|status]',
+				'Toggle real-time speedometer (enabled by default) to monitor token/s output rate. Usage: /speedometer [on|off|status]',
 			cut: 'Interrupt AI response and immediately send a message. Usage: /cut <message>',
 			pause: 'Pause the AI loop at the next round',
 			continue: 'Resume the AI loop after /pause',
@@ -1007,12 +1095,26 @@ export const en: TranslationKeys = {
 				statusEnabled: 'Auto-format: Enabled for this project',
 				statusDisabled: 'Auto-format: Disabled for this project',
 			},
+			// Tool-call correction command messages
+			toolCorrection: {
+				enabled: 'Tool correction: Enabled',
+				disabled: 'Tool correction: Disabled',
+				statusEnabled: 'Tool correction: Enabled',
+				statusDisabled: 'Tool correction: Disabled',
+			},
 			// Simple mode command messages
 			simpleMode: {
 				enabled: 'Simple mode: Enabled',
 				disabled: 'Simple mode: Disabled',
 				statusEnabled: 'Simple mode: Enabled',
 				statusDisabled: 'Simple mode: Disabled',
+			},
+			tuiMode: {
+				fullscreen:
+					'TUI mode: Full-screen (mouse wheel / PageUp / PageDown to scroll, drag to select messages and copy automatically)',
+				classic: 'TUI mode: Classic',
+				statusFullscreen: 'TUI mode: Full-screen',
+				statusClassic: 'TUI mode: Classic',
 			},
 			// Tool display mode command messages
 			toolDisplay: {
@@ -1442,6 +1544,41 @@ export const en: TranslationKeys = {
 		modelCount: '{count} models',
 		scrollHint: '↑↓ scroll for more',
 	},
+	oauthPanel: {
+		title: 'OAuth Sign-in',
+		subtitle:
+			'Sign in with a subscription account. A browser window will open for authorization.',
+		signInHint: '↑↓ select · Enter sign in · ESC close',
+		waiting: 'Waiting for authorization in the browser...',
+		authUrlLabel: 'Authorization URL',
+		openBrowserHint:
+			'O open the link again · M paste callback URL · ESC cancel',
+		manualHint:
+			'Local callback port is unavailable; press M to paste the callback URL or code.',
+		manualTitle: 'Paste the callback URL or authorization code',
+		manualInputHint: 'Callback',
+		successTitle: 'Sign-in complete',
+		accountLabel: 'Account',
+		planLabel: 'Plan',
+		profileLabel: 'Profile',
+		modelsLabel: 'Models',
+		applyHint: 'Enter activate and return to chat · ESC keep current profile',
+		appliedHint: 'Profile activated. It will be used for new requests.',
+		activatedMessage: 'Activated profile: {profile}',
+		errorTitle: 'Sign-in failed',
+		retryHint: 'Enter back to provider list · ESC close',
+		escHint: 'ESC close',
+		providerCodex: 'ChatGPT Codex',
+		providerChatgpt: 'ChatGPT (subscription plan)',
+		providerAnthropic: 'Anthropic (Claude)',
+		providerAntigravity: 'Antigravity (Google)',
+		providerXai: 'xAI (Grok)',
+		providerSnowrouter: 'Snow AI Router',
+		channelsTitle: 'Choose channels to connect',
+		channelsHint: '↑↓ move • Space toggle • Enter connect • ESC cancel',
+		connectingChannels: 'Connecting channels...',
+		modelsCount: '{count} models',
+	},
 	profilePanel: {
 		title: 'Select Profile',
 		scrollHint: '↑↓ to scroll',
@@ -1666,6 +1803,7 @@ export const en: TranslationKeys = {
 		statusThinking: 'Thinking...',
 		statusDeepThinking: 'Deep thinking...',
 		statusWriting: 'Writing...',
+		statusAwaitingFirstToken: 'awaiting response...',
 		statusFinishing: 'Finishing...',
 		statusStreaming: 'Streaming',
 		statusWorking: 'Working',
@@ -1685,6 +1823,8 @@ export const en: TranslationKeys = {
 		statusPaused: 'Paused - use /continue to resume or ESC to interrupt',
 		inputCopySuccess: 'Input content copied to clipboard',
 		inputCopyFailedPrefix: 'Failed to copy input content',
+		selectionCopySuccess: 'Selection copied to clipboard',
+		selectionCopyFailedPrefix: 'Failed to copy selection',
 		// Profile switch
 		profileCurrent: 'Profile',
 		profileSwitchHint: 'switch',
@@ -1759,8 +1899,17 @@ export const en: TranslationKeys = {
 		compressionInProgress: 'Compressing conversation history...',
 		compressionSuccess: 'Compression complete',
 		compressionFailed: '✗ Compression failed: {error}',
-		compressionBlockToast:
-			'✵ Compressing context, cannot interrupt, please wait...',
+		compressionBlockToast: '✵ Compressing context, press ESC to abort...',
+		// Tool-call correction status line
+		toolCorrectionCorrecting:
+			'✎ Tool correction · {tool} · asking the basic model to repair arguments ({attempt}/{max})',
+		toolCorrectionRetrying:
+			'✎ Tool correction · retrying {tool} with repaired arguments ({attempt}/{max})',
+		toolCorrectionSuccess:
+			'✓ Tool correction · {tool} succeeded after repair ({attempt}/{max})',
+		toolCorrectionExhausted:
+			'✗ Tool correction · {tool} still failed after repair attempts ({attempt}/{max})',
+		toolCorrectionShort: '✎ Fix {tool}',
 		// Review
 		reviewStartTitle: 'Preparing to start code review',
 		reviewSelectedSummary:
@@ -1869,6 +2018,7 @@ export const en: TranslationKeys = {
 			'For code reviews, describe the risk areas you care about most',
 			'When requirements are uncertain, ask Snow to list assumptions first',
 			'Use /models to switch models without leaving the chat',
+			'Use /oauth to sign in with a subscription account (ChatGPT / Claude / Google / xAI)',
 			'Use /profiles to switch API and model profiles quickly',
 			'Use /compact when long conversations start approaching the context limit',
 			'Use /review to ask Snow to inspect working tree changes or selected commits',
@@ -1884,6 +2034,55 @@ export const en: TranslationKeys = {
 			'Use /usage to inspect token consumption and cache statistics',
 			'Use /branch to fork the current conversation before exploring another direction',
 		],
+		// Runtime busy-state verb pools (Issue #215): rotated by elapsed time,
+		// themeable and user-extensible.
+		busyVerbs: {
+			thinking: [
+				'Thinking...',
+				'Pondering...',
+				'Reasoning...',
+				'Mulling it over...',
+				'Considering...',
+				'Cogitating...',
+			],
+			deepThinking: [
+				'Deep thinking...',
+				'Deliberating...',
+				'Reflecting...',
+				'Analyzing deeply...',
+				'Ruminating...',
+			],
+			writing: [
+				'Writing...',
+				'Composing...',
+				'Drafting...',
+				'Formulating...',
+				'Typing...',
+			],
+			compressing: [
+				'Compacting conversation...',
+				'Condensing history...',
+				'Summarizing context...',
+			],
+			terminal: [
+				'Running command...',
+				'Executing command...',
+				'Processing command...',
+			],
+			customCommand: [
+				'Running custom command...',
+				'Executing task...',
+				'Working on it...',
+			],
+			background: [
+				'Background task running...',
+				'Processing in background...',
+				'Working in background...',
+			],
+			scheduler: ['Scheduled task running...', 'Waiting on schedule...'],
+			saving: ['Saving...', 'Persisting session...', 'Writing session...'],
+			stopping: ['Stopping...', 'Interrupting...', 'Winding down...'],
+		},
 		// Context
 		contextUsage: 'Context usage: {percentage}%',
 		contextPercentage: '{percentage}%',
@@ -1955,6 +2154,32 @@ export const en: TranslationKeys = {
 		approveRejectHint: 'Press A to approve or R to reject',
 		enterRejectionReason: 'Enter rejection reason:',
 		submitCancelHint: 'Enter Submit • ESC Cancel',
+	},
+	resourceManager: {
+		title: 'Task Manager',
+		subtitle: 'Snow CLI resource usage',
+		loading: 'Sampling process resource usage...',
+		processCount: '{count} processes',
+		columnName: 'Name',
+		columnPid: 'PID',
+		columnCpu: 'CPU',
+		columnMemory: 'Memory',
+		columnStatus: 'Status',
+		kindMain: 'Main',
+		kindSubAgent: 'Sub-agent',
+		kindTeammate: 'Teammate',
+		kindChild: 'Child',
+		kindBackground: 'Background',
+		statusRunning: 'Running',
+		statusCompleted: 'Completed',
+		statusFailed: 'Failed',
+		navigationHint: '↑↓ select · Enter/X stop · R refresh · ESC close',
+		stopConfirm: 'Press Enter again to confirm stopping this process',
+		notStoppable: 'This process cannot be stopped',
+		stopped: 'Stopped {name}',
+		emptyHint: 'No processes to display',
+		moreAbove: '↑ {count} more above',
+		moreBelow: '↓ {count} more below',
 	},
 	skillsCreation: {
 		title: 'Create New Skill',
@@ -2180,8 +2405,10 @@ export const en: TranslationKeys = {
 		keyboardHints:
 			"Tip: Press 'Enter' to select | Press 'e' to edit selected option",
 		multiSelectHint: 'Multi-select mode',
+		singleSelectHint: 'Single-select mode',
 		multiSelectKeyboardHints:
-			'↑↓ Move | Tab Toggle (Custom/Cancel) | Space Toggle | 1-9 Quick toggle | Enter Confirm | e Edit',
+			'↑↓ Move | Enter Toggle | 1-9 Quick toggle | Tab Switch to Submit | e Edit',
+		submitOption: 'Confirm & Submit',
 		optionListScrollHint: '↑↓ to scroll',
 		optionListMoreAbove: '{count} more above',
 		optionListMoreBelow: '{count} more below',
@@ -2210,6 +2437,30 @@ export const en: TranslationKeys = {
 		alwaysApprove: 'Approve (this project will no longer ask about this tool)',
 		rejectWithReply: 'Reject with reply',
 		rejectEndSession: 'Reject (end session)',
+		decisionLabel: 'Decision model verdict:',
+		decisionAllow: 'Allowed to run',
+		decisionConfirm: 'Confirmation advised',
+		decisionReason: 'Reason',
+		decisionModel: 'Judged by: {name}',
+		decisionDelegated: '(delegated - applied automatically)',
+		decisionDenyEscalated:
+			'The decision model denied this command; confirming overrides that verdict',
+		decisionDeniedReply:
+			'The sensitive command was denied by the delegated decision model ({model}) with {confidence}% confidence. Reason: {reason}. Continue with an approach that does not need this command.',
+		decisionReasons: {
+			readOnly:
+				'Only reads information; files, system and remote state stay untouched',
+			regenerable:
+				'Touches only generated or regenerable artifacts (build output, caches, temporary files, dependencies)',
+			scopedChange:
+				'Changes stay inside the working directory and can be undone (edit, rename, move)',
+			dataLoss: 'Deletes or overwrites data that cannot be recovered',
+			systemState:
+				'Changes system or environment state (permissions, packages, services, processes)',
+			externalEffect:
+				'Publishes or sends data outside this machine (git push, upload, network write)',
+			unclear: 'The target or the blast radius of the command is unclear',
+		},
 	},
 	bash: {
 		sensitiveCommandDetected: 'SENSITIVE COMMAND DETECTED',
@@ -2451,6 +2702,22 @@ export const en: TranslationKeys = {
 		toolScopeProject: '[Project]',
 		mcpSourceProject: ' [Project]',
 		mcpSourceGlobal: ' [Global]',
+		oauth: {
+			actionHint: 'A OAuth sign-in',
+			authRequired: 'OAuth authorization required (press A to sign in)',
+			title: 'MCP OAuth Sign-in - {service}',
+			starting: 'Discovering the authorization server...',
+			waiting: 'Waiting for the browser to complete authorization...',
+			hint: 'The authorization page was opened in your browser. If it did not open, visit this URL manually:',
+			reloading:
+				'Authorized. Reconnecting this server with the new credentials...',
+			success: 'Authorization complete. Server tools have been reloaded.',
+			cancelled: 'OAuth authorization was cancelled.',
+			failed: 'OAuth authorization failed: {message}',
+			unknownError: 'Unknown error',
+			pendingNavigationHint: 'O Reopen browser • ESC Cancel',
+			doneNavigationHint: 'Enter / ESC Back to services',
+		},
 	},
 	skillsListPanel: {
 		title: 'Skills',
@@ -2619,6 +2886,79 @@ export const en: TranslationKeys = {
 		moreAbove: '↑ {count} more above',
 		moreBelow: '↓ {count} more below',
 		pluginDirHint: 'Plugin directory: ~/.snow/plugin/games/ (.js/.mjs/.cjs)',
+	},
+	connectScreen: {
+		title: 'IM Connect',
+		subtitle:
+			'Telegram / Feishu connection panel (config saved to ~/.snow/connect.json)',
+		tabTelegram: 'Telegram',
+		tabFeishu: 'Feishu',
+		tabHint: 'Tab / ← → switch',
+		statusLabel: 'Status: ',
+		accountLabel: 'Account: ',
+		lastMessageLabel: 'Last message: ',
+		boundSessionsLabel: 'Bound sessions: ',
+		statsLine:
+			'Received {received}　Replied {delivered}　Denied {denied}　Errors {errors}',
+		statusIdle: 'idle',
+		statusOnline: 'online',
+		statusConnecting: 'connecting',
+		statusReconnecting: 'reconnecting',
+		statusDisabled: 'disabled',
+		statusError: 'error',
+		loadingConfig: 'Reading configuration...',
+		fieldsPosition: 'Field {current}/{total}',
+		fieldsMoreAbove: ' · {count} more above',
+		fieldsMoreBelow: ' · {count} more below',
+		enabledStatus: 'Enabled',
+		disabledStatus: 'Disabled',
+		yes: 'Yes',
+		noWhitelistOnly: 'No (allowlist only)',
+		noGroupAllMessages: 'No (all group messages)',
+		noAutoApprove: 'No (auto-approve)',
+		notConfigured: '(not configured)',
+		emptyList: '(empty)',
+		streamMode: 'Streaming updates',
+		finalMode: 'Final result only',
+		fieldEnableTelegram: 'Enable Telegram',
+		fieldTelegramToken: 'Bot Token',
+		fieldTelegramTokenHint:
+			'Request one from @BotFather; stored only locally in ~/.snow/connect.json (mode 600)',
+		fieldTelegramBaseUrl: 'Bot API base URL',
+		fieldAllowAllDirect: 'Allow all direct messages',
+		fieldTelegramAllowedUsers:
+			'Direct message allowlist (user IDs, comma-separated)',
+		fieldTelegramGroupMention: 'Groups require @mention',
+		fieldForwardApprovals: 'Forward tool approvals and questions',
+		fieldEnableFeishu: 'Enable Feishu',
+		fieldAppId: 'App ID',
+		fieldAppSecret: 'App Secret',
+		fieldAppSecretHint:
+			'Feishu Open Platform custom app credentials; stored only locally in ~/.snow/connect.json (mode 600)',
+		fieldFeishuDomain: 'Open Platform base URL',
+		fieldFeishuAllowedUsers:
+			'Direct message allowlist (open_id, comma-separated)',
+		fieldFeishuGroupMention: 'Groups require @mention',
+		fieldWorkingDirectory: 'Working directory',
+		fieldWorkingDirectoryHint:
+			'IM-driven sessions are created in this directory (leave empty to use the directory where the CLI was started)',
+		fieldPushMode: 'Reply mode',
+		fieldSeparator: ': ',
+		stagedHint: 'Changes staged. Press S to save to disk',
+		savedMessage: 'Configuration saved and applied',
+		saveFailed: 'Save failed: {error}',
+		restartedMessage: 'Connection service restarted',
+		restartFailed: 'Restart failed: {error}',
+		logsCleared: 'Logs cleared',
+		loadFailed: 'Failed to read configuration: {error}',
+		controlsHint:
+			'↑↓ select  Enter edit/toggle  Space toggle  S save & apply  R restart  L clear logs  PgUp/PgDn scroll logs  Esc back',
+		editingLabel: 'Editing {label}: Enter to confirm, Esc to cancel',
+		streamNotice:
+			'Note: Feishu text messages cannot be edited, so streaming applies to Telegram only.',
+		logsTitle: 'Recent logs',
+		logsScrollHint: 'PgUp/PgDn to scroll',
+		noLogs: 'No logs yet',
 	},
 	anyPanel: {
 		loading: 'Loading panel...',

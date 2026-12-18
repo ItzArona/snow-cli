@@ -21,6 +21,9 @@ import type {
 	ChatMessage,
 	SubAgentResult,
 } from './subAgentTypes.js';
+import {logger} from '../core/logger.js';
+
+const log = logger.child('execution.subAgentApproval');
 
 export interface ApprovalResult {
 	approvedToolCalls: any[];
@@ -62,7 +65,11 @@ export async function checkAndApproveTools(
 		let args: any;
 		try {
 			args = JSON.parse(toolCall.function.arguments);
-		} catch {
+		} catch (error) {
+			log.debug(
+				'Failed to parse sub-agent tool call arguments JSON for approval check',
+				{toolName, error},
+			);
 			args = {};
 		}
 
@@ -78,6 +85,17 @@ export async function checkAndApproveTools(
 			(ctx.isToolAutoApproved && ctx.isToolAutoApproved(toolName))
 		) {
 			needsConfirmation = false;
+		}
+
+		if (needsConfirmation && !ctx.requestToolConfirmation) {
+			// fail-closed：需要用户确认但没有任何确认通道时，拒绝执行。
+			// 绝不能让子 Agent 绕过主流程 / ACP 客户端的审批直接执行敏感工具。
+			rejectedToolCalls.push(toolCall);
+			rejectionReasons.set(
+				toolCall.id,
+				'Tool execution requires user confirmation, but no confirmation channel is available',
+			);
+			continue;
 		}
 
 		if (needsConfirmation && ctx.requestToolConfirmation) {
@@ -263,7 +281,7 @@ export async function executeMcpTools(
 				}
 			} catch (hookError) {
 				console.warn(
-					'Failed to execute beforeToolCall hook in sub-agent:',
+					'Failed to execute beforeToolCall hook in sub-agent',
 					hookError,
 				);
 			}
@@ -379,7 +397,7 @@ export async function executeMcpTools(
 				}
 			} catch (hookError) {
 				console.warn(
-					'Failed to execute afterToolCall hook in sub-agent:',
+					'Failed to execute afterToolCall hook in sub-agent',
 					hookError,
 				);
 			}
@@ -432,7 +450,7 @@ export async function executeMcpTools(
 				});
 			} catch (hookError) {
 				console.warn(
-					'Failed to execute afterToolCall hook in sub-agent:',
+					'Failed to execute afterToolCall hook in sub-agent',
 					hookError,
 				);
 			}

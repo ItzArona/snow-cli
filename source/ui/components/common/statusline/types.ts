@@ -6,12 +6,6 @@ export type VSCodeConnectionStatus =
 	| 'connected'
 	| 'error';
 
-export type BackendConnectionStatus =
-	| 'disconnected'
-	| 'connecting'
-	| 'connected'
-	| 'reconnecting';
-
 export interface StatusLineRenderItem {
 	id?: string;
 	text: string;
@@ -100,10 +94,6 @@ export interface StatusLineSystemState {
 		editorContext?: StatusLineEditorContext;
 		selectedTextLength: number;
 	};
-	backend: {
-		connectionStatus: BackendConnectionStatus;
-		instanceName?: string;
-	};
 	contextWindow?: StatusLineContextUsage & StatusLineContextWindowMetrics;
 	codebase: {
 		indexing: boolean;
@@ -135,7 +125,7 @@ export interface StatusLineSystemState {
 		responsesReasoningEffort?: string;
 		chatThinkingEnabled?: boolean;
 		chatReasoningEffort?: string;
-		responsesFastMode?: boolean;
+		responsesServiceTier?: string;
 		responsesVerbosity?: string;
 		anthropicSpeed?: string;
 		enablePromptOptimization?: boolean;

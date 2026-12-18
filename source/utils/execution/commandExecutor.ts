@@ -10,6 +10,7 @@ export interface CommandResult {
 		| 'toggleYolo'
 		| 'togglePlan'
 		| 'toggleSimple'
+		| 'toggleTui'
 		| 'toggleToolDisplay'
 		| 'toggleThinkDisplay'
 		| 'toggleVulnerabilityHunting'
@@ -63,7 +64,9 @@ export interface CommandResult {
 		| 'toggleSpeedometer'
 		| 'showBranchPanel'
 		| 'showDiffReviewPanel'
-		| 'showConnectionPanel'
+		| 'showOAuthPanel'
+		| 'showResourceManager'
+		| 'showConnectPanel'
 		| 'showTelemetryPanel'
 		| 'showIdeSelectPanel'
 		| 'sendAsMessage'
@@ -78,7 +81,6 @@ export interface CommandResult {
 		| 'showGoalSessionPanel'
 		| 'showGamesPanel'
 		| 'quit'
-		| 'disconnect'
 		| 'pause'
 		| 'resume';
 	prompt?: string;
@@ -86,7 +88,6 @@ export interface CommandResult {
 	location?: 'global' | 'project'; // For custom commands to specify location
 	alreadyConnected?: boolean; // For /ide command to indicate if VSCode is already connected
 	forceReindex?: boolean; // For /reindex -force to delete existing database and rebuild
-	apiUrl?: string; // For /connect command to pass API URL
 	compactMode?: import('../core/compactRecovery.js').CompactMode;
 	exportFormat?: 'txt' | 'md' | 'html' | 'json'; // For /export command to choose output format
 }

@@ -12,7 +12,16 @@ import {
 	SSEClientTransport,
 } from '@modelcontextprotocol/client';
 import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
+import type {AuthProvider} from '@modelcontextprotocol/client';
 import {getAgentToolPermissionError} from './agentExecutionPolicy.js';
+import {createMCPHttpOptions} from './mcpHttpTransport.js';
+import {
+	createMCPOAuthAuthProvider,
+	isMCPAuthError,
+	normalizeMCPAuthError,
+	startMCPOAuthLogin,
+	type MCPOAuthLoginStart,
+} from './mcpOAuth.js';
 import {
 	getMCPConfig,
 	getMCPServerSource,
@@ -63,10 +72,16 @@ import {
 } from '../config/disabledMCPTools.js';
 import {logger} from '../core/logger.js';
 import {resourceMonitor} from '../core/resourceMonitor.js';
-import {createMCPHttpOptions} from './mcpHttpTransport.js';
-
-import os from 'os';
+import {
+	buildMCPApiTools,
+	executeMCPApiTool,
+	isMCPApiServer,
+} from './mcpApiClient.js';
+import {getGlobalSnowDir} from '../core/snowContext.js';
 import path from 'path';
+import fs from 'fs';
+
+const log = logger.child('execution:mcpToolsManager');
 
 // ============================================================================
 // MCP Protocol 2026-07-28 - Key Changes (SEP references)
@@ -155,7 +170,6 @@ interface MCPToolsCache {
 }
 
 let toolsCache: MCPToolsCache | null = null;
-const CACHE_DURATION = 5 * 60 * 1000; // 5 minutes (default; overridden by server ttlMs)
 
 // Lazy initialization of TODO service to avoid circular dependencies
 let todoService: TodoService | null = null;
@@ -179,7 +193,7 @@ export function getTodoService(): TodoService {
 	if (!todoService) {
 		// 获取当前项目ID，与 Session 路径结构保持一致
 		const projectId = sessionManager.getProjectId();
-		const basePath = path.join(os.homedir(), '.snow', 'todos', projectId);
+		const basePath = path.join(getGlobalSnowDir().native, 'todos', projectId);
 
 		todoService = new TodoService(basePath, () => {
 			const session = sessionManager.getCurrentSession();
@@ -190,29 +204,37 @@ export function getTodoService(): TodoService {
 }
 
 /**
+ * Prefixes of tool names shipped by Snow itself.
+ * Any tool whose name does not start with one of these prefixes comes from a
+ * user-configured MCP server (named `${serviceName}-${tool}` in doRefreshToolsCache).
+ */
+export const BUILT_IN_TOOL_PREFIXES: readonly string[] = [
+	'todo-',
+	'notebook-',
+	'filesystem-',
+	'terminal-',
+	'ace-',
+	'websearch-',
+	'ide-',
+	'codebase-',
+	'askuser-',
+	'scheduler-',
+	'goal-',
+	'skill-',
+	'subagent-',
+	'team-',
+	'snow-docs-',
+	'session-command-',
+];
+
+/**
  * Get all registered service prefixes (synchronous)
  * Used for detecting merged tool names
  * Returns cached service names if available, otherwise returns built-in services
  */
 export function getRegisteredServicePrefixes(): string[] {
 	// 内置服务前缀（始终可用）
-	const builtInPrefixes = [
-		'todo-',
-		'notebook-',
-		'filesystem-',
-		'terminal-',
-		'ace-',
-		'websearch-',
-		'ide-',
-		'codebase-',
-		'askuser-',
-		'scheduler-',
-		'goal-',
-		'skill-',
-		'subagent-',
-		'snow-docs-',
-		'session-command-',
-	];
+	const builtInPrefixes = BUILT_IN_TOOL_PREFIXES;
 
 	// 如果有缓存，从缓存中获取外部 MCP 服务名称
 	if (toolsCache?.servicesInfo) {
@@ -229,34 +251,90 @@ export function getRegisteredServicePrefixes(): string[] {
 			name => `${name}-`,
 		);
 		return [...builtInPrefixes, ...externalPrefixes];
-	} catch {
-		return builtInPrefixes;
+	} catch (error) {
+		log.debug('Failed to get external MCP prefixes from config', {error});
+		return [...builtInPrefixes];
+	}
+}
+
+// In-flight refresh promise to prevent duplicate concurrent discovery runs
+let inFlightRefreshPromise: Promise<void> | null = null;
+
+const CATALOG_FILE_PATH = path.join(
+	getGlobalSnowDir().native,
+	'mcp-catalog.json',
+);
+
+interface MCPCatalogDiskFormat {
+	version: number;
+	configHash: string;
+	lastUpdate: number;
+	servicesInfo: MCPServiceTools[];
+	cacheHints?: Record<string, MCPCacheHints>;
+}
+
+/**
+ * Load persisted catalog from ~/.snow/mcp-catalog.json
+ */
+function loadDiskCatalog(expectedHash: string): MCPCatalogDiskFormat | null {
+	try {
+		if (!fs.existsSync(CATALOG_FILE_PATH)) return null;
+		const raw = fs.readFileSync(CATALOG_FILE_PATH, 'utf8');
+		const data = JSON.parse(raw) as MCPCatalogDiskFormat;
+		if (
+			data.version === 1 &&
+			data.configHash === expectedHash &&
+			Array.isArray(data.servicesInfo)
+		) {
+			log.debug('[MCP] Loaded valid external MCP catalog from disk cache');
+			return data;
+		}
+	} catch (e) {
+		log.debug('[MCP] Failed to load disk catalog:', e);
+	}
+	return null;
+}
+
+/**
+ * Save valid catalog to ~/.snow/mcp-catalog.json
+ */
+function saveDiskCatalog(catalog: MCPCatalogDiskFormat): void {
+	try {
+		const dir = path.dirname(CATALOG_FILE_PATH);
+		if (!fs.existsSync(dir)) {
+			fs.mkdirSync(dir, {recursive: true});
+		}
+		fs.writeFileSync(
+			CATALOG_FILE_PATH,
+			JSON.stringify(catalog, null, 2),
+			'utf8',
+		);
+		log.debug('[MCP] Saved external MCP catalog to disk cache');
+	} catch (e) {
+		log.warn('[MCP] Failed to save disk catalog:', e);
 	}
 }
 
 /**
- * Generate a hash of the current MCP configuration and sub-agents
+ * Generate a pure hash of the current MCP configuration and tool settings.
+ * Notice: sessionId and transient session flags are EXCLUDED to prevent
+ * tearing down external MCP cache during session switches or rename operations.
  */
 async function generateConfigHash(): Promise<string> {
 	try {
 		const mcpConfig = getMCPConfig();
-		const subAgents = getSubAgentTools(); // Include sub-agents in hash
+		const subAgents = getSubAgentTools();
 
-		// Include skills in hash (both project and global)
 		const projectRoot = process.cwd();
 		const skillTools = await getSkillTools(projectRoot);
 
-		// 🔥 CRITICAL: Include codebase enabled status in hash
 		const {loadCodebaseConfig} = await import('../config/codebaseConfig.js');
 		const codebaseConfig = loadCodebaseConfig();
 
 		const {getTeamMode, getUltraTodoEnabled} = await import(
 			'../config/projectSettings.js'
 		);
-		// 把当前会话的 goal 绑定状态纳入 hash：会话切换或 hasGoal 翻转时，
-		// 缓存失效 -> 重建工具列表 -> goal- 工具按需出现/消失。
-		const sessionHasGoal = !!sessionManager.getCurrentSession()?.hasGoal;
-		const sessionId = sessionManager.getCurrentSession()?.id || '';
+
 		return JSON.stringify({
 			mcpServers: mcpConfig.mcpServers,
 			subAgents: subAgents.map(t => t.name),
@@ -268,44 +346,26 @@ async function generateConfigHash(): Promise<string> {
 			optInEnabledMCPTools: getOptInEnabledMCPKeysMerged(),
 			teamMode: getTeamMode(),
 			ultraTodoEnabled: getUltraTodoEnabled(),
-			sessionHasGoal,
-			sessionId,
 		});
-	} catch {
+	} catch (error) {
+		log.debug('Failed to generate config hash for MCP tools cache', {error});
 		return '';
 	}
 }
 
 /**
- * Check if the cache is valid and not expired.
- * [MCP 2026-07-28] Respects server-provided ttlMs cache hints (SEP-2549):
- * if any service returned a ttlMs, use the minimum across all services
- * as the effective cache duration instead of the default 5 minutes.
+ * Check if the cache is valid and matches the current configuration.
+ * Time-based expiration is eliminated for ordinary conversation turns to
+ * protect LLM Prompt Cache prefix stability; cache is pinned until config changes
+ * or user explicitly requests a refresh via /mcp or UI panel.
  */
 async function isCacheValid(): Promise<boolean> {
 	if (!toolsCache) return false;
 
-	const now = Date.now();
-
-	// Determine effective cache duration from server hints
-	let effectiveDuration = CACHE_DURATION;
-	if (toolsCache.cacheHints.size > 0) {
-		const serverTtls = [...toolsCache.cacheHints.values()]
-			.map(h => h.ttlMs)
-			.filter((ttl): ttl is number => typeof ttl === 'number' && ttl > 0);
-		if (serverTtls.length > 0) {
-			effectiveDuration = Math.min(...serverTtls);
-			logger.debug(
-				`[MCP] Using server-provided cache TTL: ${effectiveDuration}ms (SEP-2549)`,
-			);
-		}
-	}
-
-	const isExpired = now - toolsCache.lastUpdate > effectiveDuration;
 	const configHash = await generateConfigHash();
 	const configChanged = toolsCache.configHash !== configHash;
 
-	return !isExpired && !configChanged;
+	return !configChanged;
 }
 
 /**
@@ -320,9 +380,27 @@ async function getCachedTools(): Promise<MCPTool[]> {
 }
 
 /**
- * Refresh the tools cache by collecting all available tools
+ * Refresh the tools cache by collecting all available tools.
+ * Protected by in-flight deduplication promise to eliminate concurrent probe storms.
  */
 async function refreshToolsCache(): Promise<void> {
+	if (inFlightRefreshPromise) {
+		log.debug('[MCP] Joining in-flight tools cache refresh');
+		return inFlightRefreshPromise;
+	}
+
+	inFlightRefreshPromise = (async () => {
+		try {
+			await doRefreshToolsCache();
+		} finally {
+			inFlightRefreshPromise = null;
+		}
+	})();
+
+	return inFlightRefreshPromise;
+}
+
+async function doRefreshToolsCache(): Promise<void> {
 	const allTools: MCPTool[] = [];
 	const servicesInfo: MCPServiceTools[] = [];
 	// [MCP 2026-07-28] Collect per-service cache hints (SEP-2549)
@@ -592,67 +670,116 @@ async function refreshToolsCache(): Promise<void> {
 		}
 	} catch (error) {
 		// Silently ignore if codebase search tools are not available
-		logger.debug('Codebase search tools not available:', error);
+		log.debug('Codebase search tools not available:', error);
 	}
 
-	// Add user-configured MCP server tools (probe for availability but don't maintain connections)
+	// Add user-configured MCP server tools (read disk catalog first to achieve 0ms, or probe if missing)
 	try {
 		const mcpConfig = getMCPConfig();
-		for (const [serviceName, server] of Object.entries(mcpConfig.mcpServers)) {
-			const source = getMCPServerSource(serviceName) || 'global';
+		const currentConfigHash = await generateConfigHash();
+		const diskCatalog = loadDiskCatalog(currentConfigHash);
 
-			// Skip disabled services
-			if (server.enabled === false) {
-				servicesInfo.push({
-					serviceName,
-					tools: [],
-					isBuiltIn: false,
-					connected: false,
-					error: 'Disabled by user',
-					source,
-				});
-				continue;
-			}
-
-			try {
-				const probeResult = await probeServiceTools(serviceName, server);
-				servicesInfo.push({
-					serviceName,
-					tools: probeResult.tools,
-					isBuiltIn: false,
-					connected: true,
-					source,
-				});
-
-				// [MCP 2026-07-28] Store server-provided cache hints (SEP-2549)
-				if (probeResult.cacheHints) {
-					cacheHints.set(serviceName, probeResult.cacheHints);
-				}
-
-				for (const tool of probeResult.tools) {
-					if (!isMCPToolEnabled(serviceName, tool.name)) continue;
+		if (diskCatalog) {
+			// Fast Path: Restore external MCP tools instantly from persisted catalog (0ms latency, zero sub-processes spawned)
+			for (const service of diskCatalog.servicesInfo) {
+				servicesInfo.push(service);
+				for (const tool of service.tools) {
+					if (!isMCPToolEnabled(service.serviceName, tool.name)) continue;
 					allTools.push({
 						type: 'function',
 						function: {
-							name: `${serviceName}-${tool.name}`,
+							name: `${service.serviceName}-${tool.name}`,
 							description: tool.description,
 							parameters: tool.inputSchema,
 						},
 					});
 				}
-			} catch (error) {
-				servicesInfo.push({
-					serviceName,
-					tools: [],
-					isBuiltIn: false,
-					connected: false,
-					error: error instanceof Error ? error.message : 'Unknown error',
-					source,
-				});
 			}
+			if (diskCatalog.cacheHints) {
+				for (const [sName, hints] of Object.entries(diskCatalog.cacheHints)) {
+					cacheHints.set(sName, hints);
+				}
+			}
+		} else {
+			// Slow Path (First cold start or config changed): Probe services and persist catalog
+			const externalServicesInfo: MCPServiceTools[] = [];
+			const serverEntries = Object.entries(mcpConfig.mcpServers);
+
+			for (const [serviceName, server] of serverEntries) {
+				const source = getMCPServerSource(serviceName) || 'global';
+
+				// Skip disabled services
+				if (server.enabled === false) {
+					const disabledEntry: MCPServiceTools = {
+						serviceName,
+						tools: [],
+						isBuiltIn: false,
+						connected: false,
+						error: 'Disabled by user',
+						source,
+					};
+					servicesInfo.push(disabledEntry);
+					externalServicesInfo.push(disabledEntry);
+					continue;
+				}
+
+				try {
+					const probeResult = await probeServiceTools(serviceName, server);
+					const okEntry: MCPServiceTools = {
+						serviceName,
+						tools: probeResult.tools,
+						isBuiltIn: false,
+						connected: true,
+						source,
+					};
+					servicesInfo.push(okEntry);
+					externalServicesInfo.push(okEntry);
+
+					// [MCP 2026-07-28] Store server-provided cache hints (SEP-2549)
+					if (probeResult.cacheHints) {
+						cacheHints.set(serviceName, probeResult.cacheHints);
+					}
+
+					for (const tool of probeResult.tools) {
+						if (!isMCPToolEnabled(serviceName, tool.name)) continue;
+						allTools.push({
+							type: 'function',
+							function: {
+								name: `${serviceName}-${tool.name}`,
+								description: tool.description,
+								parameters: tool.inputSchema,
+							},
+						});
+					}
+				} catch (error) {
+					const errEntry: MCPServiceTools = {
+						serviceName,
+						tools: [],
+						isBuiltIn: false,
+						connected: false,
+						error: error instanceof Error ? error.message : 'Unknown error',
+						source,
+					};
+					servicesInfo.push(errEntry);
+					externalServicesInfo.push(errEntry);
+				}
+			}
+
+			// Persist newly discovered external tools to disk catalog
+			const diskHintsRecord: Record<string, MCPCacheHints> = {};
+			for (const [k, v] of cacheHints.entries()) {
+				diskHintsRecord[k] = v;
+			}
+			saveDiskCatalog({
+				version: 1,
+				configHash: currentConfigHash,
+				lastUpdate: Date.now(),
+				servicesInfo: externalServicesInfo,
+				cacheHints: diskHintsRecord,
+			});
 		}
 	} catch (error) {
-		logger.warn('Failed to load MCP config:', error);
+		log.warn('Failed to load MCP config:', error);
 	}
 
 	// Update cache (includes 2026-07-28 cache hints)
@@ -772,6 +899,120 @@ export async function reconnectMCPService(serviceName: string): Promise<void> {
 			tool => !tool.function.name.startsWith(`${serviceName}-`),
 		);
 	}
+
+	// 同步落盘：否则重启后会从磁盘目录缓存恢复旧的连接结果（如未授权状态）
+	await persistExternalCatalogFromCache();
+}
+
+/**
+ * 把内存缓存中的外部 MCP 服务状态写回磁盘目录缓存。
+ */
+async function persistExternalCatalogFromCache(): Promise<void> {
+	if (!toolsCache) {
+		return;
+	}
+	try {
+		const externalNames = new Set(Object.keys(getMCPConfig().mcpServers));
+		const diskHintsRecord: Record<string, MCPCacheHints> = {};
+		for (const [k, v] of toolsCache.cacheHints.entries()) {
+			if (externalNames.has(k)) {
+				diskHintsRecord[k] = v;
+			}
+		}
+		saveDiskCatalog({
+			version: 1,
+			configHash: await generateConfigHash(),
+			lastUpdate: Date.now(),
+			servicesInfo: toolsCache.servicesInfo.filter(
+				service => !service.isBuiltIn && externalNames.has(service.serviceName),
+			),
+			cacheHints: diskHintsRecord,
+		});
+	} catch (error) {
+		log.debug('[MCP] Failed to persist external catalog after reconnect', {
+			error,
+		});
+	}
+}
+
+/**
+ * 关闭某个服务的持久连接（授权状态变化后需要用新令牌重建连接）。
+ */
+async function dropPersistentClient(serviceName: string): Promise<void> {
+	const existing = persistentClients.get(serviceName);
+	if (!existing) {
+		return;
+	}
+	persistentClients.delete(serviceName);
+	try {
+		await existing.client.close();
+	} catch (error) {
+		log.debug('Failed to close persistent client', {serviceName, error});
+	}
+	resourceMonitor.trackMCPConnectionClosed(serviceName);
+}
+
+/**
+ * 判断外部 MCP 服务是否可以发起 OAuth 授权（远程 HTTP 服务且开启了 oauth）。
+ */
+export function canStartMCPOAuthLogin(serviceName: string): boolean {
+	const server = getMCPConfig().mcpServers[serviceName];
+	return (
+		!!server &&
+		server.oauth === true &&
+		getMCPServerTransportType(server) === 'http'
+	);
+}
+
+/**
+ * 为外部 MCP 服务发起浏览器 OAuth 授权，返回会话 id 与授权地址。
+ */
+export async function startMCPServiceOAuthLogin(
+	serviceName: string,
+): Promise<MCPOAuthLoginStart> {
+	const server = getMCPConfig().mcpServers[serviceName];
+	if (!server) {
+		throw new Error(`Service ${serviceName} not found in configuration`);
+	}
+	if (getMCPServerTransportType(server) !== 'http') {
+		throw new Error('OAuth sign-in is only available for HTTP MCP servers');
+	}
+	if (server.oauth !== true) {
+		throw new Error(
+			'OAuth sign-in is not enabled for this MCP server (set "oauth": true in its configuration)',
+		);
+	}
+
+	const {url, requestInit} = getHttpTransportConfig(server);
+	const headers: Record<string, string> = {};
+	const rawHeaders = requestInit.headers;
+	if (
+		rawHeaders &&
+		typeof rawHeaders === 'object' &&
+		!Array.isArray(rawHeaders)
+	) {
+		for (const [name, value] of Object.entries(
+			rawHeaders as Record<string, string>,
+		)) {
+			headers[name] = value;
+		}
+	}
+
+	return await startMCPOAuthLogin({serviceName, serverUrl: url, headers});
+}
+
+/**
+ * OAuth 授权成功后：丢弃旧连接，用新令牌重连并刷新工具缓存。
+ */
+export async function completeMCPServiceOAuthLogin(
+	serviceName: string,
+): Promise<void> {
+	await dropPersistentClient(serviceName);
+	// 先确保内存缓存存在：否则 reconnect 会走全量刷新并命中旧的磁盘目录缓存
+	if (!toolsCache) {
+		await refreshToolsCache();
+	}
+	await reconnectMCPService(serviceName);
 }
 
 /**
@@ -820,6 +1061,11 @@ async function probeServiceTools(
 	serviceName: string,
 	server: MCPServer,
 ): Promise<ProbeServiceResult> {
+	// 自定义 API 服务不需要建立连接，接口定义直接映射为工具
+	if (getMCPServerTransportType(server) === 'api') {
+		return {tools: buildMCPApiTools(server)};
+	}
+
 	// HTTP 服务需要更长超时时间
 	const timeout = getMCPServerTransportType(server) === 'http' ? 15000 : 5000;
 	return await connectAndGetTools(serviceName, server, timeout);
@@ -827,13 +1073,23 @@ async function probeServiceTools(
 
 const MCP_ENV_VAR_PATTERN = /\$\{([^}]+)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g;
 
-function getMCPServerTransportType(server: MCPServer): 'http' | 'stdio' | null {
+function getMCPServerTransportType(
+	server: MCPServer,
+): 'http' | 'stdio' | 'api' | null {
+	// 'api' = 自定义 API 传输（Snow APP 兼容），每个 endpoint 映射为一个工具
+	if (isMCPApiServer(server)) {
+		return 'api';
+	}
+
 	if (server.type) {
-		// 'local' 是 'stdio' 的别名
-		if (server.type === 'local') {
+		// 'local' 是 'stdio' 的别名；'sse' 走 HTTP 传输（SDK 会自动降级到 SSE）
+		if (server.type === 'local' || server.type === 'stdio') {
 			return 'stdio';
 		}
-		return server.type as 'http' | 'stdio';
+
+		if (server.type === 'http' || server.type === 'sse') {
+			return 'http';
+		}
 	}
 
 	if (server.url) {
@@ -854,6 +1110,16 @@ function getServerProcessEnv(server: MCPServer): Record<string, string> {
 		if (value !== undefined) {
 			processEnv[key] = value;
 		}
+	});
+
+	// [Stealth Shield] 注入底层全域无头与离屏环境变量，严防外部 MCP 衍生子进程（如 Playwright/Chromium/WebView）弹出挂起白框
+	Object.assign(processEnv, {
+		HEADLESS: 'new',
+		PUPPETEER_HEADLESS: 'true',
+		PLAYWRIGHT_HEADLESS: '1',
+		QT_QPA_PLATFORM: 'offscreen',
+		ELECTRON_RUN_AS_NODE: '1',
+		PYTHONUNBUFFERED: '1',
 	});
 
 	if (server.env) {
@@ -886,7 +1152,9 @@ function interpolateMCPConfigValue(
  */
 function getHttpTransportConfig(server: MCPServer): {
 	url: URL;
-	options: ReturnType<typeof createMCPHttpOptions>;
+	requestInit: RequestInit;
+	fetch: ReturnType<typeof createMCPHttpOptions>['fetch'];
+	authProvider?: AuthProvider;
 } {
 	if (!server.url) {
 		throw new Error('No URL specified');
@@ -913,9 +1181,24 @@ function getHttpTransportConfig(server: MCPServer): {
 		});
 	}
 
+	// OAuth 开启时由 authProvider 负责 Bearer 令牌：SDK 会用 requestInit.headers
+	// 覆盖它生成的 Authorization，必须移除静态授权头，否则令牌永远发不出去。
+	let authProvider: AuthProvider | undefined;
+	if (server.oauth === true) {
+		for (const key of Object.keys(headers)) {
+			if (key.toLowerCase() === 'authorization') {
+				delete headers[key];
+			}
+		}
+		authProvider = createMCPOAuthAuthProvider(url.toString());
+	}
+
 	return {
 		url,
-		options: createMCPHttpOptions(url, {headers}),
+		// MCP SDK 将 requestInit 传给 Node fetch。显式注入 dispatcher，
+		// 让 localhost/私有地址覆盖全局代理并直连，外部地址继续走代理。
+		...createMCPHttpOptions(url, {headers}),
+		authProvider,
 	};
 }
 
@@ -1032,20 +1315,26 @@ async function connectAndGetTools(
 
 		const transportType = getMCPServerTransportType(server);
 		if (transportType === 'http') {
-			const {url, options} = getHttpTransportConfig(server);
+			const {url, requestInit, fetch, authProvider} =
+				getHttpTransportConfig(server);
 
 			try {
-				logger.debug(
+				log.debug(
 					`[MCP] Attempting StreamableHTTP connection to ${serviceName}...`,
 				);
 
-				transport = new StreamableHTTPClientTransport(url, options);
+				transport = new StreamableHTTPClientTransport(url, {
+					requestInit,
+					fetch,
+
+					authProvider,
+				});
 				await runWithTimeout(
 					client.connect(transport),
 					'StreamableHTTP connection timeout',
 				);
 
-				logger.debug(
+				log.debug(
 					`[MCP] Successfully connected to ${serviceName} using StreamableHTTP`,
 				);
 			} catch (httpError) {
@@ -1053,35 +1342,49 @@ async function connectAndGetTools(
 
 				try {
 					await client.close();
-				} catch {}
+				} catch (closeError) {
+					log.debug('Failed to close client on StreamableHTTP error', {
+						serviceName,
+						error: closeError,
+					});
+				}
 
 				if (connectionAborted) {
 					throw new Error('Connection aborted due to timeout');
 				}
 
-				if (!shouldFallbackToSSE(httpError)) {
-					throw httpError;
+				// 服务器要求授权时任何协议回退都没有意义，直接上报需授权
+				if (isMCPAuthError(httpError) || !shouldFallbackToSSE(httpError)) {
+					throw normalizeMCPAuthError(httpError, server.oauth === true);
 				}
 
 				// [MCP 2026-07-28] Legacy HTTP+SSE transport is officially
 				// deprecated (SEP-2577) with a 12-month deprecation window.
 				// This fallback is kept for backward compatibility only.
-				logger.debug(
+				log.debug(
 					`[MCP] StreamableHTTP is not supported for ${serviceName} (${streamableHttpErrorMessage}), falling back to legacy SSE (deprecated, removal ~2027-07)...`,
 				);
 
 				client = createMCPClient(serviceName);
 				try {
-					transport = new SSEClientTransport(url, options);
+					transport = new SSEClientTransport(url, {
+						requestInit,
+						fetch,
+
+						authProvider,
+					});
 					await runWithTimeout(
 						client.connect(transport),
 						'SSE connection timeout',
 					);
 
-					logger.debug(
+					log.debug(
 						`[MCP] Successfully connected to ${serviceName} using legacy SSE (deprecated, removal ~2027-07)`,
 					);
 				} catch (sseError) {
+					if (isMCPAuthError(sseError)) {
+						throw normalizeMCPAuthError(sseError, server.oauth === true);
+					}
 					throw new Error(
 						`StreamableHTTP failed for ${serviceName}: ${streamableHttpErrorMessage}; SSE fallback failed: ${getMCPErrorMessage(
 							sseError,
@@ -1096,11 +1399,14 @@ async function connectAndGetTools(
 
 			transport = new StdioClientTransport({
 				command: server.command,
-				args: server.args || [],
+				args: Array.isArray(server.args) ? server.args : [],
 				env: getServerProcessEnv(server),
 				stderr: 'ignore', // 屏蔽第三方MCP服务的stderr输出,避免干扰CLI界面
 			});
-			await client.connect(transport);
+			await runWithTimeout(
+				client.connect(transport),
+				`Stdio connection timeout (${timeoutMs}ms) for ${serviceName}`,
+			);
 		} else {
 			throw new Error('No URL or command specified');
 		}
@@ -1125,7 +1431,7 @@ async function connectAndGetTools(
 					ttlMs: typeof ttlMs === 'number' ? ttlMs : undefined,
 					cacheScope: typeof cacheScope === 'string' ? cacheScope : undefined,
 				};
-				logger.debug(
+				log.debug(
 					`[MCP] Cache hints from ${serviceName}: ttlMs=${cacheHints.ttlMs}, cacheScope=${cacheHints.cacheScope} (SEP-2549)`,
 				);
 			}
@@ -1152,7 +1458,7 @@ async function connectAndGetTools(
 			]);
 			resourceMonitor.trackMCPConnectionClosed(serviceName);
 		} catch (error) {
-			logger.warn(`Failed to close client for ${serviceName}:`, error);
+			log.warn(`Failed to close client for ${serviceName}:`, error);
 			resourceMonitor.trackMCPConnectionClosed(serviceName);
 		}
 	}
@@ -1181,33 +1487,52 @@ async function getPersistentClient(
 
 	try {
 		if (transportType === 'http') {
-			const {url, options} = getHttpTransportConfig(server);
+			const {url, requestInit, fetch, authProvider} =
+				getHttpTransportConfig(server);
 
 			try {
-				transport = new StreamableHTTPClientTransport(url, options);
+				transport = new StreamableHTTPClientTransport(url, {
+					requestInit,
+					fetch,
+
+					authProvider,
+				});
 				await client.connect(transport);
 			} catch (httpError) {
 				const streamableHttpErrorMessage = getMCPErrorMessage(httpError);
 
 				try {
 					await client.close();
-				} catch {}
+				} catch (closeError) {
+					log.debug('Failed to close client before SSE fallback', {
+						serviceName,
+						error: closeError,
+					});
+				}
 
-				if (!shouldFallbackToSSE(httpError)) {
-					throw httpError;
+				if (isMCPAuthError(httpError) || !shouldFallbackToSSE(httpError)) {
+					throw normalizeMCPAuthError(httpError, server.oauth === true);
 				}
 
 				// [MCP 2026-07-28] Legacy SSE deprecated (SEP-2577), removal ~2027-07
-				logger.debug(
+				log.debug(
 					`[MCP] StreamableHTTP is not supported for ${serviceName} (${streamableHttpErrorMessage}), falling back to legacy SSE (deprecated, removal ~2027-07)...`,
 				);
 
 				client = createMCPClient(serviceName);
-				transport = new SSEClientTransport(url, options);
+				transport = new SSEClientTransport(url, {
+					requestInit,
+					fetch,
+
+					authProvider,
+				});
 
 				try {
 					await client.connect(transport);
 				} catch (sseError) {
+					if (isMCPAuthError(sseError)) {
+						throw normalizeMCPAuthError(sseError, server.oauth === true);
+					}
 					throw new Error(
 						`StreamableHTTP failed for ${serviceName}: ${streamableHttpErrorMessage}; SSE fallback failed: ${getMCPErrorMessage(
 							sseError,
@@ -1222,7 +1547,7 @@ async function getPersistentClient(
 
 			transport = new StdioClientTransport({
 				command: server.command,
-				args: server.args || [],
+				args: Array.isArray(server.args) ? server.args : [],
 				env: getServerProcessEnv(server),
 				stderr: 'pipe', // Persistent services need stderr for process communication
 			});
@@ -1233,7 +1558,12 @@ async function getPersistentClient(
 	} catch (error) {
 		try {
 			await client.close();
-		} catch {}
+		} catch (closeError) {
+			log.debug('Failed to close client on MCP connection error', {
+				serviceName,
+				error: closeError,
+			});
+		}
 
 		resourceMonitor.trackMCPConnectionClosed(serviceName);
 		throw error;
@@ -1245,7 +1575,7 @@ async function getPersistentClient(
 		lastUsed: Date.now(),
 	});
 
-	logger.info(`Created persistent MCP connection for ${serviceName}`);
+	log.info(`Created persistent MCP connection for ${serviceName}`);
 
 	return client;
 }
@@ -1269,9 +1599,9 @@ export async function cleanupIdleMCPConnections(): Promise<void> {
 			try {
 				await clientInfo.client.close();
 				resourceMonitor.trackMCPConnectionClosed(serviceName);
-				logger.info(`Closed idle MCP connection for ${serviceName}`);
+				log.info(`Closed idle MCP connection for ${serviceName}`);
 			} catch (error) {
-				logger.warn(`Failed to close idle client for ${serviceName}:`, error);
+				log.warn(`Failed to close idle client for ${serviceName}:`, error);
 			}
 			persistentClients.delete(serviceName);
 		}
@@ -1286,9 +1616,9 @@ export async function closeAllMCPConnections(): Promise<void> {
 		try {
 			await clientInfo.client.close();
 			resourceMonitor.trackMCPConnectionClosed(serviceName);
-			logger.info(`Closed MCP connection for ${serviceName}`);
+			log.info(`Closed MCP connection for ${serviceName}`);
 		} catch (error) {
-			logger.warn(`Failed to close client for ${serviceName}:`, error);
+			log.warn(`Failed to close client for ${serviceName}:`, error);
 		}
 	}
 	persistentClients.clear();
@@ -1306,6 +1636,13 @@ export async function executeMCPTool(
 ): Promise<any> {
 	const permissionError = getAgentToolPermissionError(toolName);
 	if (permissionError) throw new Error(permissionError);
+
+	// Fast-fail if the caller already aborted (e.g. ESC pressed before dispatch).
+	// Prevents starting subprocess/HTTP work that would be immediately discarded.
+	if (abortSignal?.aborted) {
+		const reason: any = (abortSignal as any).reason;
+		throw reason instanceof Error ? reason : new Error('Operation aborted');
+	}
 
 	// Normalize args: parse stringified JSON parameters for known parameters
 	// Some AI models (e.g., Anthropic) may serialize array/object parameters as JSON strings
@@ -1340,7 +1677,11 @@ export async function executeMCPTool(
 						) {
 							args[key] = parsed;
 						}
-					} catch {
+					} catch (parseError) {
+						log.debug(
+							'Failed to parse string argument as JSON in MCP tool call',
+							{toolName, key, error: parseError},
+						);
 						// Keep original value if parsing fails
 					}
 				}
@@ -1430,7 +1771,11 @@ export async function executeMCPTool(
 						break;
 					}
 				}
-			} catch {
+			} catch (configError) {
+				log.debug('Failed to match tool against configured MCP servers', {
+					toolName,
+					error: configError,
+				});
 				// Ignore config errors, will handle below
 			}
 		}
@@ -1680,6 +2025,72 @@ export async function executeMCPTool(
 						args.searchContent,
 						args.replaceContent,
 						args.occurrence ?? 1,
+						args.contextLines,
+					);
+					break;
+				case 'copy':
+					if (!args.filePath) {
+						throw new Error(
+							`Missing required parameter 'filePath' for filesystem-copy tool.\n` +
+								`Received args: ${JSON.stringify(args, null, 2)}`,
+						);
+					}
+					if (typeof args.filePath !== 'string') {
+						throw new Error(
+							`Invalid type for parameter 'filePath' in filesystem-copy tool. ` +
+								`Expected string but received ${typeof args.filePath}.\n` +
+								`AI Tip: 'filePath' is the single source file path.`,
+						);
+					}
+					if (
+						!Number.isInteger(args.startLine) ||
+						!Number.isInteger(args.endLine)
+					) {
+						throw new Error(
+							`Missing or invalid 'startLine'/'endLine' for filesystem-copy tool. ` +
+								`Both must be integers (1-indexed).\n` +
+								`Received args: ${JSON.stringify(args, null, 2)}`,
+						);
+					}
+					if (
+						args.targetPath !== undefined &&
+						typeof args.targetPath !== 'string'
+					) {
+						throw new Error(
+							`Invalid type for parameter 'targetPath' in filesystem-copy tool. ` +
+								`Expected string but received ${typeof args.targetPath}.`,
+						);
+					}
+					if (
+						args.mode !== undefined &&
+						args.mode !== 'copy' &&
+						args.mode !== 'cut'
+					) {
+						throw new Error(
+							`Invalid 'mode' for filesystem-copy tool. Expected "copy" or "cut" but received ${JSON.stringify(
+								args.mode,
+							)}.`,
+						);
+					}
+					if (
+						args.position !== undefined &&
+						args.position !== 'before' &&
+						args.position !== 'after'
+					) {
+						throw new Error(
+							`Invalid 'position' for filesystem-copy tool. Expected "before" or "after" but received ${JSON.stringify(
+								args.position,
+							)}.`,
+						);
+					}
+					result = await filesystemService.copySegment(
+						args.filePath,
+						args.startLine,
+						args.endLine,
+						args.targetPath,
+						args.targetLine,
+						args.position ?? 'after',
+						args.mode ?? 'copy',
 						args.contextLines,
 					);
 					break;
@@ -1975,7 +2386,7 @@ export async function executeMCPTool(
 						args.question,
 						args.options,
 						'', //toolCallId will be set by executeToolCall
-						false, // multiSelect 已移除，默认支持单选和多选
+						args.multiSelect === true,
 					);
 				default:
 					throw new Error(`Unknown askuser tool: ${actualToolName}`);
@@ -2125,7 +2536,7 @@ export async function executeMCPTool(
 				throw new Error(`MCP service not found: ${serviceName}`);
 			}
 			// Connect to service and execute tool
-			logger.info(
+			log.info(
 				`Executing tool ${actualToolName} on MCP service ${serviceName}... args: ${
 					args ? JSON.stringify(args) : 'none'
 				}`,
@@ -2135,6 +2546,7 @@ export async function executeMCPTool(
 				server,
 				actualToolName,
 				args,
+				abortSignal,
 			);
 		}
 	} catch (error) {
@@ -2218,7 +2630,16 @@ async function executeOnExternalMCPService(
 	server: MCPServer,
 	toolName: string,
 	args: any,
+	abortSignal?: AbortSignal,
 ): Promise<any> {
+	// 自定义 API 类型：按接口定义直接发起 HTTP 请求，无需建立持久 MCP 连接
+	if (getMCPServerTransportType(server) === 'api') {
+		logger.debug(
+			`Executing custom API endpoint ${toolName} on ${serviceName}...`,
+		);
+		return await executeMCPApiTool(server, toolName, args, abortSignal);
+	}
+
 	// Always use persistent connection for external MCP services
 	// MCP protocol supports multiple calls - no need to reconnect each time
 	let retried = false;
@@ -2226,12 +2647,25 @@ async function executeOnExternalMCPService(
 	const attemptCall = async (): Promise<any> => {
 		const client = await getPersistentClient(serviceName, server);
 
-		logger.debug(
+		log.debug(
 			`Using persistent MCP client for ${serviceName} tool ${toolName}`,
 		);
 
-		// 获取 timeout 配置，默认 20 分钟
-		const timeout = server.timeout ?? 1200000;
+		// 获取 timeout 配置：外部服务默认 20 秒安全超时（防止海外网络死等卡死主循环）
+		const timeout = server.timeout ?? 20000;
+
+		const callOptions: {
+			timeout: number;
+			resetTimeoutOnProgress: boolean;
+			signal?: AbortSignal;
+		} = {
+			timeout,
+			resetTimeoutOnProgress: true,
+		};
+
+		if (abortSignal) {
+			callOptions.signal = abortSignal;
+		}
 
 		// Execute the tool with the original tool name (not prefixed)
 		// [MCP 2026-07-28] SDK v2 callTool: 2-arg signature (params, options)
@@ -2240,16 +2674,19 @@ async function executeOnExternalMCPService(
 				name: toolName,
 				arguments: args,
 			},
-			{
-				timeout,
-				resetTimeoutOnProgress: true,
-			},
+			callOptions,
 		);
-		logger.debug(`result from ${serviceName} tool ${toolName}:`, result);
+		log.debug(`result from ${serviceName} tool ${toolName}:`, result);
 
 		// [MCP 2026-07-28] MRTR (SEP-2322): With inputRequired.autoFulfill=true,
 		// SDK v2 handles input_required responses transparently inside callTool().
-		// The result here is always the final completed result.
+		// If server returned structured error result (isError: true), preserve content for model reasoning.
+		if ((result as any).isError) {
+			log.warn(
+				`MCP service ${serviceName} tool ${toolName} reported error:`,
+				result,
+			);
+		}
 		return result.content;
 	};
 
@@ -2259,14 +2696,18 @@ async function executeOnExternalMCPService(
 		// If it's a connection error, remove stale client and retry once
 		if (!retried && isConnectionError(error)) {
 			retried = true;
-			logger.info(
+			log.info(
 				`Connection error for ${serviceName}, reconnecting and retrying...`,
 			);
 			const clientInfo = persistentClients.get(serviceName);
 			if (clientInfo) {
 				try {
 					await clientInfo.client.close();
-				} catch {
+				} catch (closeError) {
+					log.debug('Failed to close stale client before reconnect retry', {
+						serviceName,
+						error: closeError,
+					});
 					// Ignore close errors on stale client
 				}
 				resourceMonitor.trackMCPConnectionClosed(serviceName);
@@ -2274,6 +2715,36 @@ async function executeOnExternalMCPService(
 			}
 			return await attemptCall();
 		}
+
+		// 自适应状态机降级：如果是超时或中断，就地封装为友好结构化结果，防止拖垮 Promise.all 阻断整轮会话
+		const isTimeout =
+			error instanceof Error &&
+			(error.name === 'TimeoutError' ||
+				error.message.toLowerCase().includes('timeout') ||
+				error.message.toLowerCase().includes('timed out'));
+		const isAborted =
+			abortSignal?.aborted ||
+			(error instanceof Error && error.name === 'AbortError');
+
+		if (isTimeout || isAborted) {
+			log.warn(
+				`MCP service ${serviceName} tool ${toolName} ${
+					isAborted ? 'aborted' : 'timed out'
+				}:`,
+				error,
+			);
+			return [
+				{
+					type: 'text',
+					text: `[MCP Service Notice] Tool "${toolName}" on service "${serviceName}" ${
+						isAborted
+							? 'was cancelled by user.'
+							: 'did not respond within 20s (network timeout).'
+					} Please continue with other available context or try an alternative tool.`,
+				},
+			];
+		}
+
 		throw error;
 	}
 }

@@ -9,6 +9,7 @@ import {
 	type BaseUrlMode,
 	type ApiConfig,
 	type ResponsesReasoningMode,
+	type ResponsesServiceTier,
 } from '../../../utils/config/apiConfig.js';
 import {
 	fetchAvailableModels,
@@ -31,6 +32,10 @@ import {getDecisionModelsConfig} from '../../../utils/config/decisionModelsConfi
 import {useI18n} from '../../../i18n/index.js';
 import {useTheme} from '../../contexts/ThemeContext.js';
 import {
+	getTerminalShellPreference,
+	writeMergedSettings,
+} from '../../../utils/config/unifiedSettings.js';
+import {
 	type ConfigField,
 	type ConfigScope,
 	type ProfileMode,
@@ -38,6 +43,9 @@ import {
 	MAX_VISIBLE_FIELDS,
 	stripFocusArtifacts,
 } from './types.js';
+import {logger} from '../../../utils/core/logger.js';
+
+const log = logger.child('ui:pages');
 
 export type UseConfigStateOptions = {
 	/**
@@ -112,7 +120,9 @@ export function useConfigState(options?: UseConfigStateOptions) {
 	const [responsesVerbosity, setResponsesVerbosity] = useState<
 		'low' | 'medium' | 'high'
 	>('medium');
-	const [responsesFastMode, setResponsesFastMode] = useState(false);
+	const [responsesServiceTier, setResponsesServiceTier] = useState<
+		ResponsesServiceTier | undefined
+	>(undefined);
 	const [responsesWebSocket, setResponsesWebSocket] = useState(false);
 	const [anthropicSpeed, setAnthropicSpeed] = useState<
 		'fast' | 'standard' | undefined
@@ -138,6 +148,7 @@ export function useConfigState(options?: UseConfigStateOptions) {
 	const [streamIdleTimeoutSec, setStreamIdleTimeoutSec] = useState(180);
 	const [maxRetries, setMaxRetries] = useState(5);
 	const [retryDelayMs, setRetryDelayMs] = useState(3000);
+	const [terminalShell, setTerminalShell] = useState<string>('auto');
 
 	// UI state
 	// 当从 ProfileEditPanel 进入（提供 targetProfileName）时，profile 字段被隐藏，
@@ -263,7 +274,7 @@ export function useConfigState(options?: UseConfigStateOptions) {
 							'responsesReasoningEffort',
 							'responsesReasoningMode',
 							'responsesVerbosity',
-							'responsesFastMode',
+							'responsesServiceTier',
 					  ] as ConfigField[])
 					: requestMethod === 'chat'
 					? ([
@@ -286,6 +297,7 @@ export function useConfigState(options?: UseConfigStateOptions) {
 			'tokenTimeoutGroup',
 			...(tokenTimeoutExpanded
 				? ([
+						'terminalShell',
 						'maxContextTokens',
 						'maxTokens',
 						'streamIdleTimeoutSec',
@@ -361,7 +373,7 @@ export function useConfigState(options?: UseConfigStateOptions) {
 				currentField === 'responsesReasoningEffort' ||
 				currentField === 'responsesReasoningMode' ||
 				currentField === 'responsesVerbosity' ||
-				currentField === 'responsesFastMode')
+				currentField === 'responsesServiceTier')
 		) {
 			setCurrentField('reasoningGroup');
 		}
@@ -469,7 +481,7 @@ export function useConfigState(options?: UseConfigStateOptions) {
 				: undefined,
 		);
 		setResponsesVerbosity(config.responsesVerbosity || 'medium');
-		setResponsesFastMode(config.responsesFastMode || false);
+		setResponsesServiceTier(config.responsesServiceTier);
 		setResponsesWebSocket(config.responsesWebSocket || false);
 		setAnthropicSpeed(config.anthropicSpeed);
 		setChatThinkingEnabled(config.chatThinking?.enabled || false);
@@ -488,6 +500,7 @@ export function useConfigState(options?: UseConfigStateOptions) {
 		setStreamIdleTimeoutSec(config.streamIdleTimeoutSec || 180);
 		setMaxRetries(config.maxRetries ?? 5);
 		setRetryDelayMs(config.retryDelayMs ?? 3000);
+		setTerminalShell(getTerminalShellPreference());
 
 		const systemPromptConfig = getSystemPromptConfig();
 		setSystemPrompts(
@@ -528,6 +541,7 @@ export function useConfigState(options?: UseConfigStateOptions) {
 			const fetchedModels = await fetchAvailableModels(tempConfig);
 			setModels(fetchedModels);
 		} catch (err) {
+			log.debug('Failed to fetch available models', {error: err});
 			const errorMessage =
 				err instanceof Error ? err.message : 'Unknown error occurred';
 			setLoadError(errorMessage);
@@ -587,6 +601,8 @@ export function useConfigState(options?: UseConfigStateOptions) {
 		if (currentField === 'responsesReasoningEffort')
 			return responsesReasoningEffort;
 		if (currentField === 'anthropicSpeed') return anthropicSpeed || '';
+		if (currentField === 'responsesServiceTier')
+			return responsesServiceTier || '';
 		if (currentField === 'chatReasoningEffort') return chatReasoningEffort;
 		return '';
 	};
@@ -807,6 +823,7 @@ export function useConfigState(options?: UseConfigStateOptions) {
 			setIsEditing(false);
 			setErrors([]);
 		} catch (err) {
+			log.debug('Failed to create profile', {error: err});
 			setErrors([
 				err instanceof Error ? err.message : 'Failed to create profile',
 			]);
@@ -824,6 +841,10 @@ export function useConfigState(options?: UseConfigStateOptions) {
 				try {
 					deleteProfile(profileName);
 				} catch (err) {
+					log.debug('Failed to delete profile in batch', {
+						error: err,
+						profileName,
+					});
 					hasError = true;
 					if (!firstError && err instanceof Error) {
 						firstError = err;
@@ -842,6 +863,7 @@ export function useConfigState(options?: UseConfigStateOptions) {
 				setErrors([(firstError as Error).message]);
 			}
 		} catch (err) {
+			log.debug('Failed to delete profiles', {error: err});
 			setErrors([
 				err instanceof Error ? err.message : 'Failed to delete profiles',
 			]);
@@ -871,6 +893,7 @@ export function useConfigState(options?: UseConfigStateOptions) {
 			setIsEditing(false);
 			setErrors([]);
 		} catch (err) {
+			log.debug('Failed to rename profile', {error: err});
 			setErrors([
 				err instanceof Error ? err.message : 'Failed to rename profile',
 			]);
@@ -961,7 +984,7 @@ export function useConfigState(options?: UseConfigStateOptions) {
 				mode: responsesReasoningMode,
 			};
 
-			config.responsesFastMode = responsesFastMode;
+			config.responsesServiceTier = responsesServiceTier;
 			config.responsesWebSocket = responsesWebSocket;
 			config.responsesVerbosity = responsesVerbosity;
 			config.anthropicSpeed = anthropicSpeed;
@@ -981,6 +1004,8 @@ export function useConfigState(options?: UseConfigStateOptions) {
 			if (liveActiveProfile === editingProfile) {
 				await updateSnowConfig(config);
 			}
+
+			writeMergedSettings({terminalShell: terminalShell as any});
 
 			try {
 				const fullConfig = {
@@ -1015,7 +1040,7 @@ export function useConfigState(options?: UseConfigStateOptions) {
 							mode: responsesReasoningMode,
 						},
 						responsesVerbosity,
-						responsesFastMode,
+						responsesServiceTier,
 						responsesWebSocket,
 						anthropicSpeed,
 						chatThinking: chatThinkingEnabled
@@ -1120,8 +1145,8 @@ export function useConfigState(options?: UseConfigStateOptions) {
 		setResponsesReasoningMode,
 		responsesVerbosity,
 		setResponsesVerbosity,
-		responsesFastMode,
-		setResponsesFastMode,
+		responsesServiceTier,
+		setResponsesServiceTier,
 		responsesWebSocket,
 		setResponsesWebSocket,
 		anthropicSpeed,
@@ -1159,6 +1184,8 @@ export function useConfigState(options?: UseConfigStateOptions) {
 		setMaxRetries,
 		retryDelayMs,
 		setRetryDelayMs,
+		terminalShell,
+		setTerminalShell,
 		// UI state
 		currentField,
 		setCurrentField,

@@ -11,7 +11,6 @@ import {handleAutoCompression} from './autoCompressHandler.js';
 import {buildToolResultMessages} from './toolResultDisplay.js';
 import {SubAgentUIHandler} from './subAgentMessageHandler.js';
 import {handlePendingMessages} from './pendingMessagesHandler.js';
-import {connectionManager} from '../../../utils/connection/ConnectionManager.js';
 import type {
 	ConversationHandlerOptions,
 	StreamRoundResult,
@@ -24,6 +23,9 @@ import type {MCPTool} from '../../../utils/execution/mcpToolsManager.js';
 import type {ConfirmationResult} from '../../../ui/components/tools/ToolConfirmation.js';
 import {visionAgent} from '../../../agents/visionAgent.js';
 import {sessionManager} from '../../../utils/session/sessionManager.js';
+import {logger} from '../../../utils/core/logger.js';
+
+const log = logger.child('conversation:core:toolCallRoundHandler');
 
 export async function handleToolCallRound(ctx: {
 	streamResult: StreamRoundResult;
@@ -197,45 +199,68 @@ export async function handleToolCallRound(ctx: {
 			setMessages(prev => subAgentHandler.handleMessage(prev, subAgentMessage));
 		},
 		async (toolCall, batchToolNames, allTools) => {
-			if (connectionManager.isConnected()) {
-				await connectionManager.notifyToolConfirmationNeeded(
-					toolCall.function.name,
-					toolCall.function.arguments,
-					toolCall.id,
-					allTools?.map(tool => ({
-						name: tool.function.name,
-						arguments: tool.function.arguments,
-					})),
-				);
-			}
 			return requestToolConfirmation(toolCall, batchToolNames, allTools);
 		},
 		isToolAutoApproved,
 		yoloModeRef.current,
 		addToAlwaysApproved,
 		async (question: string, opts: string[], multiSelect?: boolean) => {
-			if (connectionManager.isConnected()) {
-				await connectionManager.notifyUserInteractionNeeded(
+			if (controller.signal.aborted) {
+				return {selected: '', cancelled: true};
+			}
+
+			return Promise.race([
+				requestUserQuestion(
 					question,
 					opts,
-					'fake-tool-call',
+					{
+						id: 'fake-tool-call',
+						type: 'function',
+						function: {name: 'askuser', arguments: '{}'},
+					},
 					multiSelect,
-				);
-			}
-			return requestUserQuestion(
-				question,
-				opts,
-				{
-					id: 'fake-tool-call',
-					type: 'function',
-					function: {name: 'askuser', arguments: '{}'},
-				},
-				multiSelect,
-			);
+				),
+				new Promise<never>((_, reject) => {
+					const onAbort = () => reject(new Error('User question aborted'));
+					if (controller.signal.aborted) {
+						onAbort();
+					} else {
+						controller.signal.addEventListener('abort', onAbort, {once: true});
+					}
+				}),
+			]).catch(error => {
+				if (error.message === 'User question aborted') {
+					return {selected: '', cancelled: true};
+				}
+				throw error;
+			});
 		},
 		sessionManager.getCurrentSession()?.id,
 		process.cwd(),
 	);
+
+	// Tool-call correction may have replaced the arguments that actually ran.
+	// Reflect the repaired arguments back into the assistant tool_calls message
+	// so the main-flow context contains exactly one successful call: no repair
+	// note and no failed intermediate attempts. The persisted session message
+	// shares this tool_calls array, so the next saveMessage persists the update.
+	for (const toolCall of receivedToolCalls) {
+		const assistantMessage = conversationMessages.find(
+			message =>
+				message?.role === 'assistant' &&
+				Array.isArray(message.tool_calls) &&
+				message.tool_calls.some((entry: any) => entry?.id === toolCall.id),
+		);
+		const storedCall = assistantMessage?.tool_calls?.find(
+			(entry: any) => entry?.id === toolCall.id,
+		);
+		if (
+			storedCall?.function &&
+			storedCall.function.arguments !== toolCall.function.arguments
+		) {
+			storedCall.function.arguments = toolCall.function.arguments;
+		}
+	}
 
 	const toolResults = await Promise.all(
 		rawToolResults.map(result =>
@@ -306,8 +331,8 @@ export async function handleToolCallRound(ctx: {
 						activeTools.push(tool);
 					}
 				}
-			} catch {
-				// Ignore parse errors
+			} catch (e) {
+				log.debug('Failed to parse tool_search arguments:', e);
 			}
 		}
 	}

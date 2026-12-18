@@ -6,7 +6,10 @@ import {
 	parseAndValidateFileReferences,
 	createMessageWithFileInstructions,
 } from '../../../utils/core/fileUtils.js';
-import {performAutoCompression} from '../../../utils/core/autoCompress.js';
+import {
+	performAutoCompression,
+	isCompressionAborted,
+} from '../../../utils/core/autoCompress.js';
 import {getSnowConfig} from '../../../utils/config/apiConfig.js';
 import {runningSubAgentTracker} from '../../../utils/execution/runningSubAgentTracker.js';
 import {teamTracker} from '../../../utils/execution/teamTracker.js';
@@ -19,6 +22,9 @@ import {
 } from '../../../utils/platform/notification.js';
 import {hasEnabledHookActions} from '../../../utils/config/hooksConfig.js';
 import {getAutoCompressionDecision} from '../../../utils/core/autoCompressionPolicy.js';
+import {logger} from '../../../utils/core/logger.js';
+
+const log = logger.child('conversation:chatLogic:useMessageProcessing');
 
 interface MessageTarget {
 	instanceId: string;
@@ -93,6 +99,7 @@ export function useMessageProcessing(props: UseChatLogicProps) {
 		addMultipleToAlwaysApproved,
 		setRestoreInputContent,
 		setIsCompressing,
+		isCompressing,
 		setCompressionError,
 		currentContextPercentageRef,
 		userInterruptedRef,
@@ -199,6 +206,32 @@ export function useMessageProcessing(props: UseChatLogicProps) {
 						requireTurnReduction: compressionDecision.turnLimit,
 					},
 				);
+				const handleAbortedCompression = () => {
+					props.onCompressionStatus?.(null);
+					const restoreText = displayMessage ?? message;
+					if (
+						!hideUserMessage &&
+						typeof restoreText === 'string' &&
+						restoreText.trim().length > 0
+					) {
+						setRestoreInputContent({
+							text: restoreText,
+							images: images?.map(img => ({
+								type: 'image' as const,
+								data: img.data,
+								mimeType: img.mimeType,
+							})),
+						});
+					}
+				};
+
+				// 用户按 ESC 中止了本轮前置压缩：不再继续发送消息。
+				// 若为可见的用户消息，把原文恢复回输入框，避免丢失用户输入。
+				if (isCompressionAborted(compressionResult)) {
+					handleAbortedCompression();
+					return;
+				}
+
 				if (!compressionResult && compressionDecision.mode === 'balanced') {
 					compressionResult = await performAutoCompression(
 						sessionId,
@@ -208,6 +241,11 @@ export function useMessageProcessing(props: UseChatLogicProps) {
 							requireTurnReduction: compressionDecision.turnLimit,
 						},
 					);
+				}
+
+				if (isCompressionAborted(compressionResult)) {
+					handleAbortedCompression();
+					return;
 				}
 
 				if (compressionResult && (compressionResult as any).hookFailed) {
@@ -224,7 +262,7 @@ export function useMessageProcessing(props: UseChatLogicProps) {
 					return;
 				}
 
-				if (compressionResult) {
+				if (compressionResult && !isCompressionAborted(compressionResult)) {
 					props.onCompressionStatus?.(null);
 					clearSavedMessages();
 					setMessages(compressionResult.uiMessages);
@@ -237,6 +275,7 @@ export function useMessageProcessing(props: UseChatLogicProps) {
 			} catch (error) {
 				const errorMsg =
 					error instanceof Error ? error.message : 'Unknown error';
+				log.error('Auto-compression failed:', error);
 				setCompressionError(errorMsg);
 				props.onCompressionStatus?.({
 					step: 'failed',
@@ -397,6 +436,7 @@ export function useMessageProcessing(props: UseChatLogicProps) {
 			if (!controller.signal.aborted && !userInterruptedRef.current) {
 				const errorMessage =
 					error instanceof Error ? error.message : 'Unknown error occurred';
+				log.error('Conversation turn failed:', error);
 				const finalMessage: Message = {
 					role: 'assistant',
 					content: `Error: ${errorMessage}`,
@@ -404,6 +444,8 @@ export function useMessageProcessing(props: UseChatLogicProps) {
 					messageStatus: 'error',
 				};
 				setMessages(prev => [...prev, finalMessage]);
+			} else {
+				log.debug('Conversation turn interrupted or aborted:', error);
 			}
 			props.onThinkingStatus?.(null);
 		} finally {
@@ -647,7 +689,11 @@ export function useMessageProcessing(props: UseChatLogicProps) {
 			message = messageWithoutTargets;
 		}
 
-		if (streamingState.streamStatus !== 'idle') {
+		if (
+			streamingState.streamStatus !== 'idle' ||
+			isCompressing ||
+			streamingState.isAutoCompressing
+		) {
 			setPendingMessages(prev => [...prev, {text: message, images}]);
 			return;
 		}
@@ -962,6 +1008,7 @@ export function useMessageProcessing(props: UseChatLogicProps) {
 			if (!controller.signal.aborted && !userInterruptedRef.current) {
 				const errorMessage =
 					error instanceof Error ? error.message : 'Unknown error occurred';
+				log.error('Pending messages processing failed:', error);
 				const finalMessage: Message = {
 					role: 'assistant',
 					content: `Error: ${errorMessage}`,
@@ -969,6 +1016,8 @@ export function useMessageProcessing(props: UseChatLogicProps) {
 					messageStatus: 'error',
 				};
 				setMessages(prev => [...prev, finalMessage]);
+			} else {
+				log.debug('Pending messages processing interrupted or aborted:', error);
 			}
 			props.onThinkingStatus?.(null);
 		} finally {

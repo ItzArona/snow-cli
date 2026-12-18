@@ -5,6 +5,10 @@ import type {Message} from '../../../ui/components/chat/MessageList.js';
 import {createStreamGenerator} from './streamFactory.js';
 import {tpsTracker} from './tpsTracker.js';
 import {getThinkDisplayMode} from '../../../utils/config/themeConfig.js';
+import {cleanThinkingContent} from '../utils/thinkingExtractor.js';
+import {logger} from '../../../utils/core/logger.js';
+
+const log = logger.child('hooks:streamProcessor');
 import type {
 	ConversationHandlerOptions,
 	ConversationUsage,
@@ -14,7 +18,6 @@ import type {
 
 const TOKEN_UPDATE_INTERVAL = 100;
 const STREAM_FLUSH_INTERVAL = 80;
-const THINKING_TAG_PATTERN = /\s*<\/?think(?:ing)?>\s*/gi;
 const LIST_ITEM_PATTERN = /^\s*\d+[.)]\s|^\s*[-*+]\s/;
 const LIST_CONTINUATION_PATTERN = /^\s{2,}/;
 
@@ -23,10 +26,6 @@ function compactBuddyProgressText(value: string, maxLength = 180): string {
 	return compacted.length > maxLength
 		? `${compacted.slice(0, maxLength - 1).trimEnd()}…`
 		: compacted;
-}
-
-function cleanThinkingContent(content: string): string {
-	return content.replace(THINKING_TAG_PATTERN, '');
 }
 
 // compact 模式下将完整思考内容缩减为摘要后推入静态区。
@@ -257,8 +256,10 @@ export async function processStreamRound(ctx: {
 				setStreamTokenCount(currentTokenCount);
 				lastTokenUpdateTime = now;
 			}
-		} catch {
-			// Ignore encoding errors
+		} catch (e) {
+			log.debug('Failed to encode tokens in streamProcessor', {
+				error: e instanceof Error ? e.message : String(e),
+			});
 		}
 	};
 

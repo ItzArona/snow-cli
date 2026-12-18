@@ -7,6 +7,10 @@ import {
 	type ThinkingConfig,
 } from '../utils/config/apiConfig.js';
 import {resolveCustomHeaderPlaceholders} from '../utils/plugins/customHeaders/index.js';
+import {
+	applyOAuthProviderHeaders,
+	refreshOAuthTokenIfNeeded,
+} from '../utils/oauth/profileStore.js';
 import {getSystemPromptForMode} from '../prompt/systemPrompt.js';
 import {
 	withRetryGenerator,
@@ -20,6 +24,8 @@ import {
 } from '../utils/core/streamGuards.js';
 import type {ChatMessage, ChatCompletionTool, UsageInfo} from './types.js';
 import {logger} from '../utils/core/logger.js';
+
+const log = logger.child('api:anthropic');
 import {addProxyToFetchOptions} from '../utils/core/proxyUtils.js';
 import {saveUsageToFile} from '../utils/core/usageLogger.js';
 import {isDevMode, getDevUserId} from '../utils/core/devMode.js';
@@ -602,7 +608,7 @@ async function* parseSSEStream(
 					};
 
 					const errorMessage = `[API_ERROR] [RETRIABLE] Anthropic stream terminated unexpectedly with incomplete data`;
-					logger.error(errorMessage, errorContext);
+					log.error(errorMessage, errorContext);
 					throw new Error(
 						`${errorMessage}. Context: ${JSON.stringify(errorContext)}`,
 					);
@@ -666,8 +672,6 @@ async function* parseSSEStream(
 			}
 		}
 	} catch (error) {
-		const {logger} = await import('../utils/core/logger.js');
-
 		// 增强错误日志,包含断点状态
 		const errorContext = {
 			error: error instanceof Error ? error.message : 'Unknown error',
@@ -676,7 +680,7 @@ async function* parseSSEStream(
 			bufferLength: buffer.length,
 			bufferPreview: buffer.substring(0, 200),
 		};
-		logger.error(
+		log.error(
 			'[API_ERROR] [RETRIABLE] Anthropic SSE stream parsing error with checkpoint context:',
 			errorContext,
 		);
@@ -709,14 +713,14 @@ export async function* createStreamingAnthropicCompletion(
 			} else {
 				// Profile not found, fallback to main config
 				config = getSnowConfig();
-				logger.warn(
+				log.warn(
 					`Profile ${options.configProfile} not found, using main config`,
 				);
 			}
 		} catch (error) {
 			// If loading profile fails, fallback to main config
 			config = getSnowConfig();
-			logger.warn(
+			log.warn(
 				`Failed to load profile ${options.configProfile}, using main config:`,
 				error,
 			);
@@ -790,7 +794,7 @@ export async function* createStreamingAnthropicCompletion(
 				// Note: agents and other internal tools should set disableThinking=true
 				// Debug: Log thinking decision for troubleshooting
 				if (config.thinking) {
-					// logger.debug('Thinking config check:', {
+					// log.debug('Thinking config check:', {
 					// 	configThinking: !!config.thinking,
 					// 	disableThinking: options.disableThinking,
 					// 	willEnableThinking: config.thinking && !options.disableThinking,
@@ -799,6 +803,11 @@ export async function* createStreamingAnthropicCompletion(
 						if (config.thinking.type === 'adaptive') {
 							requestBody.thinking = {
 								type: 'adaptive',
+								// 新模型（Haiku 5.5 / Opus 4.7+ / Sonnet 5+ 等）的 display
+								// 默认为 'omitted'：只返回 thinking 文本为空的思考块
+								// （签名照常保留、token 照常计费），必须显式声明才能拿到
+								// 思维链，否则界面上看不到任何思考过程。
+								display: 'summarized',
 							};
 							requestBody.output_config = {
 								effort: config.thinking.effort || 'high',
@@ -826,6 +835,9 @@ export async function* createStreamingAnthropicCompletion(
 					{sessionId: options.sessionId},
 				);
 
+				// OAuth 订阅账号档案：请求前按需刷新 access token（刷新结果就地写回 config）
+				await refreshOAuthTokenIfNeeded(config);
+
 				// Prepare headers
 				const headers: Record<string, string> = {
 					'Content-Type': 'application/json',
@@ -834,6 +846,8 @@ export async function* createStreamingAnthropicCompletion(
 					'x-snow': getVersionHeader(),
 					...customHeaders,
 				};
+				// OAuth provider 专属请求头（Claude OAuth 需要 anthropic-beta 并移除 x-api-key）
+				applyOAuthProviderHeaders(config, headers);
 
 				// Add beta parameter if configured
 				// if (config.anthropicBeta) {
@@ -848,11 +862,15 @@ export async function* createStreamingAnthropicCompletion(
 						: 'https://api.anthropic.com/v1'
 				).replace(/\/+$/, '');
 
+				// 订阅（OAuth）档案必须走 Claude Code 的 beta 端点：网关按 `beta=true`
+				// 参数把请求路由到订阅可用的通道，缺失该参数会返回 404。
+				const isAnthropicOAuth = config.oauth?.provider === 'anthropic';
+
 				const url = resolveApiEndpoint(
 					baseUrl,
 					'anthropicMessages',
 					config.baseUrlMode,
-					{anthropicBeta: config.anthropicBeta},
+					{anthropicBeta: config.anthropicBeta || isAnthropicOAuth},
 				);
 
 				const fetchOptions = addProxyToFetchOptions(url, {
@@ -1108,7 +1126,7 @@ export async function* createStreamingAnthropicCompletion(
 							});
 
 							if (!parseResult.success) {
-								logger.warn(
+								log.warn(
 									`Warning: Tool call ${toolCall.function.name} (${toolCall.id}) was incomplete. Using fallback data.`,
 								);
 							}

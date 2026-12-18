@@ -20,8 +20,6 @@ import {useTerminalExecutionState} from '../../hooks/execution/useTerminalExecut
 import {useSchedulerExecutionState} from '../../hooks/execution/useSchedulerExecutionState.js';
 import {useBackgroundProcesses} from '../../hooks/execution/useBackgroundProcesses.js';
 import {usePanelState} from '../../hooks/ui/usePanelState.js';
-import {connectionManager} from '../../utils/connection/ConnectionManager.js';
-import {updateGlobalTokenUsage} from '../../utils/connection/contextManager.js';
 import {sessionManager} from '../../utils/session/sessionManager.js';
 import {getProjectName} from '../../utils/session/projectUtils.js';
 import {formatTerminalTitle} from '../../utils/ui/terminal-title-formatter.js';
@@ -36,8 +34,12 @@ import {useChatScreenModes} from './chatScreen/useChatScreenModes.js';
 import {useChatScreenSessionLifecycle} from './chatScreen/useChatScreenSessionLifecycle.js';
 import {useCodebaseIndexing} from './chatScreen/useCodebaseIndexing.js';
 import {useTerminalTitle} from '../../hooks/ui/useTerminalTitle.js';
+import {useFullScreen} from '../../hooks/ui/useFullScreen.js';
+import {useElapsedSeconds} from '../../hooks/ui/useElapsedSeconds.js';
+import type {ActiveBusyKind} from '../components/chat/statusVerbs.js';
 import {resetTerminal} from '../../utils/execution/terminal.js';
 import {useBuddyNotification} from '../../buddy/useBuddyNotification.js';
+import {connectService} from '../../utils/connect/service.js';
 
 const MIN_TERMINAL_HEIGHT = 10;
 
@@ -60,6 +62,13 @@ export default function ChatScreen({
 	const {theme} = useTheme();
 	const {columns: terminalWidth, rows: terminalHeight} = useTerminalSize();
 	useBuddyNotification();
+
+	useEffect(() => {
+		void connectService.start();
+		return () => {
+			void connectService.stop();
+		};
+	}, []);
 
 	const {
 		messages,
@@ -127,10 +136,34 @@ export default function ChatScreen({
 		ultraTodoEnabled,
 		setUltraTodoEnabled,
 		simpleMode,
+		tuiMode,
 		showThinking,
 		toolDisplayMode,
 		thinkDisplayMode,
 	} = useChatScreenModes({enableYolo, enablePlan});
+	// Render mode (switched with /tui). Classic is the default inline renderer;
+	// full-screen uses the alternate screen + fixed-height frame so the
+	// conversation scrolls inside a virtual viewport between the header and
+	// the pinned input box, and nothing accumulates in the terminal scrollback.
+	//
+	// Layout is driven by the ACTUAL renderer state returned by useFullScreen,
+	// not by the requested tuiMode: Ink refuses full-screen in CI / debug /
+	// non-TTY, and a fixed-height layout under the inline renderer would clear
+	// the terminal on every frame.
+	//
+	// Whenever the renderer really switches (whatever changed tuiMode: /tui,
+	// settings, config events...), clear the screen and remount <Static>.
+	// The callback runs right after enter/leave, so when returning to classic
+	// mode the main screen is already current and the remounted <Static>
+	// history is written to the real scrollback instead of being discarded.
+	const handleFullScreenChange = useCallback(() => {
+		resetTerminal();
+		setRemountKey(prev => prev + 1);
+	}, [setRemountKey]);
+	const isFullscreen = useFullScreen(
+		tuiMode === 'fullscreen',
+		handleFullScreenChange,
+	);
 	const streamingState = useStreamingState();
 	const vscodeState = useVSCodeState();
 	const snapshotState = useSnapshotState(messages.length);
@@ -171,10 +204,6 @@ export default function ChatScreen({
 	const handleCommandExecutionRef = useRef<
 		((command: string, result: any) => void) | undefined
 	>(undefined);
-
-	useEffect(() => {
-		connectionManager.setStreamingState(streamingState.streamStatus);
-	}, [streamingState.streamStatus]);
 
 	useChatScreenSessionLifecycle({
 		autoResume,
@@ -315,6 +344,23 @@ export default function ChatScreen({
 		(customCommandExecution?.isRunning ?? false) ||
 		schedulerExecutionState.state.isRunning ||
 		hasRunningBackgroundProcess;
+
+	// Issue #215：非流式 busy 态（无专属面板的）交给 ❆ 行做常驻动画反馈。
+	// 与专属面板“互补”而非重复：
+	// - 前台 terminal / bashMode / customCommand 已有专属面板 → 不在此列
+	// - 压缩在 CompressionStatus 面板尚未挂载的窗口内才补位
+	// - 后台终端 / 后台进程本身无专属面板 → 常驻 ❆ 行
+	const busyKind: ActiveBusyKind | 'idle' = streamingState.isStreaming
+		? 'idle'
+		: isCompressing && !compressionStatus
+		? 'compressing'
+		: backgroundTerminalCommand
+		? 'terminal'
+		: hasRunningBackgroundProcess
+		? 'background'
+		: 'idle';
+	const busyElapsedSeconds = useElapsedSeconds(busyKind !== 'idle');
+
 	const terminalTitleActive = hasPendingAction;
 
 	useEffect(() => {
@@ -392,6 +438,7 @@ export default function ChatScreen({
 		setShowHelpPanel: panelState.setShowHelpPanel,
 		setShowUsagePanel: panelState.setShowUsagePanel,
 		setShowModelsPanel: panelState.setShowModelsPanel,
+		setShowOAuthPanel: panelState.setShowOAuthPanel,
 		setShowSubAgentDepthPanel,
 		setShowCustomCommandConfig: panelState.setShowCustomCommandConfig,
 		setShowSkillsCreation: panelState.setShowSkillsCreation,
@@ -407,8 +454,6 @@ export default function ChatScreen({
 		setShowCleanupPanel: panelState.setShowCleanupPanel,
 		setShowReviewCommitPanel: panelState.setShowReviewCommitPanel,
 		setShowDiffReviewPanel: panelState.setShowDiffReviewPanel,
-		setShowConnectionPanel: panelState.setShowConnectionPanel,
-		setConnectionPanelApiUrl: panelState.setConnectionPanelApiUrl,
 		setShowTelemetryPanel: panelState.setShowTelemetryPanel,
 		setShowPermissionsPanel,
 		setShowBranchPanel: panelState.setShowBranchPanel,
@@ -416,8 +461,10 @@ export default function ChatScreen({
 		setShowNewPromptPanel: panelState.setShowNewPromptPanel,
 		setShowTodoListPanel: panelState.setShowTodoListPanel,
 		setShowTaskManagerPanel: panelState.setShowTaskManagerPanel,
+		setShowResourceManagerPanel: panelState.setShowResourceManagerPanel,
 		setShowPixelEditor: panelState.setShowPixelEditor,
 		setShowGamesPanel: panelState.setShowGamesPanel,
+		setShowConnectPanel: panelState.setShowConnectPanel,
 		setShowAnyPanel: panelState.setShowAnyPanel,
 		setActiveAnyPanelPluginId: panelState.setActiveAnyPanelPluginId,
 		onSwitchProfile: handleSwitchProfile,
@@ -455,20 +502,7 @@ export default function ChatScreen({
 
 	useEffect(() => {
 		if (streamingState.contextUsage) {
-			updateGlobalTokenUsage({
-				prompt_tokens: streamingState.contextUsage.prompt_tokens || 0,
-				completion_tokens: streamingState.contextUsage.completion_tokens || 0,
-				total_tokens: streamingState.contextUsage.total_tokens || 0,
-				cache_creation_input_tokens:
-					streamingState.contextUsage.cache_creation_input_tokens,
-				cache_read_input_tokens:
-					streamingState.contextUsage.cache_read_input_tokens,
-				cached_tokens: streamingState.contextUsage.cached_tokens,
-				max_tokens: getSnowConfig().maxContextTokens || 128000,
-			});
 			sessionManager.updateContextUsage(streamingState.contextUsage);
-		} else {
-			updateGlobalTokenUsage(null);
 		}
 	}, [streamingState.contextUsage]);
 
@@ -518,6 +552,7 @@ export default function ChatScreen({
 		panelState.showHelpPanel ||
 		panelState.showProfileEditPanel ||
 		panelState.showModelsPanel ||
+		panelState.showOAuthPanel ||
 		panelState.showCustomCommandConfig ||
 		panelState.showSkillsCreation ||
 		panelState.showSkillsInstall ||
@@ -530,13 +565,14 @@ export default function ChatScreen({
 		panelState.showWorkingDirPanel ||
 		panelState.showCleanupPanel ||
 		panelState.showBranchPanel ||
-		panelState.showConnectionPanel ||
 		panelState.showTelemetryPanel ||
 		panelState.showNewPromptPanel ||
 		panelState.showTodoListPanel ||
 		panelState.showTaskManagerPanel ||
+		panelState.showResourceManagerPanel ||
 		panelState.showPixelEditor ||
 		panelState.showGamesPanel ||
+		panelState.showConnectPanel ||
 		panelState.showAnyPanel ||
 		showPermissionsPanel ||
 		showSubAgentDepthPanel;
@@ -590,7 +626,15 @@ export default function ChatScreen({
 
 	if (terminalHeight < MIN_TERMINAL_HEIGHT) {
 		return (
-			<Box flexDirection="column" padding={2}>
+			// Fixed height only in full-screen mode. Under the inline renderer a
+			// frame that reaches `rows` lines makes Ink clear the terminal (incl.
+			// scrollback) on every render.
+			<Box
+				flexDirection="column"
+				padding={2}
+				height={isFullscreen ? terminalHeight : undefined}
+				overflow={isFullscreen ? 'hidden' : 'visible'}
+			>
 				<Box borderStyle="round" borderColor="red" padding={1}>
 					<Text color="red" bold>
 						{t.chatScreen.terminalTooSmall}
@@ -618,7 +662,9 @@ export default function ChatScreen({
 				flexDirection="column"
 				justifyContent="center"
 				alignItems="center"
-				height="100%"
+				// See above: a fixed height in classic mode would make the spinner
+				// clear the whole terminal on every tick.
+				height={isFullscreen ? terminalHeight : undefined}
 				width={terminalWidth}
 			>
 				<Text color="cyan">
@@ -634,8 +680,20 @@ export default function ChatScreen({
 	}
 
 	return (
-		<Box flexDirection="column" height="100%" width={terminalWidth}>
+		<Box
+			flexDirection="column"
+			height={isFullscreen ? terminalHeight : undefined}
+			width={terminalWidth}
+			overflow={isFullscreen ? 'hidden' : 'visible'}
+			// Full-screen: anchor children to the bottom edge. If header +
+			// panels + footer ever exceed the screen, the overflow is clipped
+			// at the TOP, so the input box always stays pinned to the bottom.
+			justifyContent={isFullscreen ? 'flex-end' : 'flex-start'}
+		>
 			<ChatScreenConversationView
+				fullscreen={isFullscreen}
+				terminalHeight={terminalHeight}
+				scrollKeyboardActive={!hasBlockingPanel}
 				remountKey={remountKey}
 				terminalWidth={terminalWidth}
 				workingDirectory={workingDirectory}
@@ -736,7 +794,6 @@ export default function ChatScreen({
 						!!pendingToolConfirmation ||
 						!!bashSensitiveCommand ||
 						isExecutingTerminalCommand ||
-						isCompressing ||
 						streamingState.isStopping
 					}
 					isStopping={streamingState.isStopping}
@@ -814,6 +871,9 @@ export default function ChatScreen({
 					elapsedSeconds={streamingState.elapsedSeconds}
 					currentModel={streamingState.currentModel}
 					compressBlockToast={streamingState.compressBlockToast}
+					toolCorrectionStatus={streamingState.toolCorrectionStatus}
+					busyKind={busyKind}
+					busyElapsedSeconds={busyElapsedSeconds}
 				/>
 			)}
 		</Box>

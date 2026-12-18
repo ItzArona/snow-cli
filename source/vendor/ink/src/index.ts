@@ -1,3 +1,5 @@
+/// <reference path="./global.d.ts" />
+/// <reference path="./vendor-types.d.ts" />
 export type {RenderOptions, Instance} from './render.js';
 export {default as render} from './render.js';
 export type {Props as BoxProps} from './components/Box.js';
@@ -25,5 +27,16 @@ export {default as useFocus} from './hooks/use-focus.js';
 export {default as useFocusManager} from './hooks/use-focus-manager.js';
 export {default as useCursor} from './hooks/use-cursor.js';
 export {default as measureElement} from './measure-element.js';
-export {clearInkStaticOutput} from './ink.js';
+export {
+	clearInkStaticOutput,
+	enterFullScreen,
+	leaveFullScreen,
+	requestFullScreenRepaint,
+	isFullScreenActive,
+	setFullScreenSelection,
+	getFullScreenSelectionText,
+} from './ink.js';
+export type {FullScreenSelection, FullScreenPoint} from './fullscreen.js';
+export {default as useMouse} from './hooks/use-mouse.js';
+export type {MouseEvent, MouseAction, MouseButton} from './mouse.js';
 export type {DOMElement} from './dom.js';

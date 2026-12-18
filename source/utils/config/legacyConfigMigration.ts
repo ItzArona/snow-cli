@@ -6,7 +6,6 @@
  * Files migrated (per scope: project `<cwd>/.snow/` and global `~/.snow/`):
  *   - settings.json                 -> kept; merged into unified shape (no-op if already shaped)
  *   - codebase.json                 -> settings.codebase
- *   - connection.json               -> settings.connection (project only)
  *   - working-dirs.json             -> settings.workingDirectories
  *   - disabled-builtin-tools.json   -> settings.disabledBuiltInServices
  *   - disabled-mcp-tools.json       -> settings.disabledMCPTools
@@ -18,8 +17,11 @@
  */
 
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import {getGlobalSnowDir} from '../core/snowContext.js';
+import {logger} from '../core/logger.js';
+
+const log = logger.child('config:legacyConfigMigration');
 import {
 	readSettings,
 	writeSettings,
@@ -29,7 +31,6 @@ import {
 
 const LEGACY_FILES = {
 	codebase: 'codebase.json',
-	connection: 'connection.json',
 	workingDirs: 'working-dirs.json',
 	disabledBuiltin: 'disabled-builtin-tools.json',
 	disabledMcp: 'disabled-mcp-tools.json',
@@ -42,7 +43,7 @@ const LEGACY_FILES = {
 
 function getSnowDir(scope: SettingsScope, workingDirectory?: string): string {
 	if (scope === 'global') {
-		return path.join(os.homedir(), '.snow');
+		return getGlobalSnowDir().native;
 	}
 	return path.join(workingDirectory || process.cwd(), '.snow');
 }
@@ -63,8 +64,9 @@ function safeUnlink(filePath: string): void {
 		if (fs.existsSync(filePath)) {
 			fs.unlinkSync(filePath);
 		}
-	} catch {
+	} catch (error) {
 		// ignore
+		log.debug('safeUnlink failed to unlink legacy file', {error, filePath});
 	}
 }
 
@@ -130,21 +132,6 @@ function migrateScope(
 		}
 		return touched;
 	});
-
-	// connection.json — project scope only (global never used it).
-	if (scope === 'project') {
-		tryMigrate<UnifiedSettings['connection']>(LEGACY_FILES.connection, data => {
-			if (
-				data &&
-				typeof data === 'object' &&
-				settings.connection === undefined
-			) {
-				settings.connection = data;
-				return true;
-			}
-			return false;
-		});
-	}
 
 	// working-dirs.json
 	tryMigrate<{directories?: unknown}>(LEGACY_FILES.workingDirs, data => {
