@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Smoke-test 0.8.18 feature surface via `snow cmd --json`.
- * Deterministic (no LLM). Safe: restores buddy/display/mode state when possible.
+ * Deterministic (no LLM). Safe: restores display/mode state when possible.
  *
  * Usage:
  *   node scripts/smoke-0.8.18-features.mjs
@@ -102,7 +102,7 @@ check('snow --version is 0.8.18', () => {
 	}
 });
 
-check('session-command list includes buddy.set / yolo / export', () => {
+check('session-command list includes yolo / export / tool-display', () => {
 	const payload = snowCmd(['session-command', 'list']);
 	const ids = (
 		payload.data?.commands ??
@@ -112,7 +112,7 @@ check('session-command list includes buddy.set / yolo / export', () => {
 	)
 		.map(item => (typeof item === 'string' ? item : item?.id))
 		.filter(Boolean);
-	for (const required of ['buddy.set', 'yolo', 'export', 'tool-display']) {
+	for (const required of ['yolo', 'export', 'tool-display']) {
 		if (!ids.includes(required)) {
 			// help fallback: some builds nest differently
 			const help = snowCmd(['help']);
@@ -122,67 +122,6 @@ check('session-command list includes buddy.set / yolo / export', () => {
 			}
 		}
 	}
-});
-
-// 1) buddy set customization
-let originalBuddy = null;
-check('buddy status readable', () => {
-	const payload = snowCmd(['buddy', 'status']);
-	originalBuddy = payload.data?.companion ?? null;
-	if (!payload.data?.exists && !originalBuddy) {
-		// hatch a temporary companion for the rest of the smoke
-		const hatch = snowCmd([
-			'buddy',
-			'hatch',
-			'SmokeBuddy',
-			'--species=fox',
-			'--personality=smoke-test',
-		]);
-		if (!hatch.ok) throw new Error(JSON.stringify(hatch));
-		originalBuddy = snowCmd(['buddy', 'status']).data?.companion ?? null;
-	}
-});
-
-check('buddy set updates hat/eye/rarity/shiny', () => {
-	// Toggle values so re-running smoke is not a no-op against current state.
-	const current = snowCmd(['buddy', 'status']).data?.companion ?? {};
-	const nextHat = current.hat === 'wizard' ? 'crown' : 'wizard';
-	const nextEye = current.eye === '◉' ? '✦' : '◉';
-	const nextRarity = current.rarity === 'epic' ? 'legendary' : 'epic';
-	const nextShiny = current.shiny === true ? false : true;
-
-	const payload = snowCmd(
-		[
-			'buddy',
-			'set',
-			`--hat=${nextHat}`,
-			`--eye=${nextEye}`,
-			`--rarity=${nextRarity}`,
-			`--shiny=${nextShiny ? 'true' : 'false'}`,
-		],
-		{allowFail: true},
-	);
-	if (!payload.ok) throw new Error(JSON.stringify(payload));
-
-	const status = snowCmd(['buddy', 'status']);
-	const c = status.data?.companion;
-	if (!c) throw new Error('companion missing after set');
-	if (c.hat !== nextHat) throw new Error(`hat=${c.hat}, expected ${nextHat}`);
-	if (c.eye !== nextEye) throw new Error(`eye=${c.eye}, expected ${nextEye}`);
-	if (c.rarity !== nextRarity) {
-		throw new Error(`rarity=${c.rarity}, expected ${nextRarity}`);
-	}
-	if (c.shiny !== nextShiny) {
-		throw new Error(`shiny=${c.shiny}, expected ${nextShiny}`);
-	}
-});
-
-check('buddy set rejects invalid hat', () => {
-	const payload = snowCmd(['buddy', 'set', '--hat=not-a-real-hat'], {
-		expectOk: false,
-		allowFail: true,
-	});
-	if (payload.ok) throw new Error('invalid hat should fail');
 });
 
 // 2) display modes (low_write)
@@ -274,37 +213,6 @@ check('export defaults under ~/.snow/exports when session exists', () => {
 		}
 	}
 });
-
-// restore buddy look if we had an original snapshot
-if (originalBuddy) {
-	check('restore original buddy appearance', () => {
-		const args = ['buddy', 'set'];
-		if (originalBuddy.hat) args.push(`--hat=${originalBuddy.hat}`);
-		if (originalBuddy.eye) args.push(`--eye=${originalBuddy.eye}`);
-		if (originalBuddy.rarity) args.push(`--rarity=${originalBuddy.rarity}`);
-		if (typeof originalBuddy.shiny === 'boolean') {
-			args.push(`--shiny=${originalBuddy.shiny ? 'true' : 'false'}`);
-		}
-		// personality may contain spaces/commas; skip if empty
-		const payload = snowCmd(args, {allowFail: true});
-		// No-op restore (already same values) is acceptable.
-		if (
-			!payload.ok &&
-			payload.code !== 'INVALID_ARGS' &&
-			!String(payload.message || '').includes('No valid changes')
-		) {
-			throw new Error(JSON.stringify(payload));
-		}
-		const status = snowCmd(['buddy', 'status']).data?.companion;
-		if (!status) throw new Error('companion missing after restore');
-		if (originalBuddy.hat && status.hat !== originalBuddy.hat) {
-			throw new Error(`hat restore failed: ${status.hat}`);
-		}
-		if (originalBuddy.eye && status.eye !== originalBuddy.eye) {
-			throw new Error(`eye restore failed: ${status.eye}`);
-		}
-	});
-}
 
 console.log('');
 console.log(

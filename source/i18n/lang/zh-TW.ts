@@ -981,8 +981,6 @@ export const zhTW: TranslationKeys = {
 				'工具呼叫糾錯開關：呼叫失敗時由基礎模型修復參數並重試。用法: /tool-correction [on|off|status]',
 			simple: '切換主題簡易模式。用法: /simple [on|off|status]',
 			tui: '切換對話介面：經典模式 / 全螢幕 TUI（固定標題與輸入框、虛擬捲動、滑鼠滾輪）。用法: /tui [fullscreen|classic|status]',
-			buddy:
-				'管理終端寵物夥伴。用法: /buddy [hatch|pet|rename|set|say|mute|unmute|status|reset]',
 			toolSearch: '切換工具搜尋（漸進式工具載入）。預設啟用以節省上下文',
 			hybridCompress:
 				'切換混合壓縮模式（AI 摘要 + 智慧截斷，用於 /compact 和自動壓縮）',
@@ -1142,73 +1140,6 @@ export const zhTW: TranslationKeys = {
 				disabled: '測速儀: 已停用',
 				statusEnabled: '測速儀: 已啟用',
 				statusDisabled: '測速儀: 已停用',
-			},
-			// 寵物命令訊息
-			buddy: {
-				noCompanion: '還沒有寵物夥伴孵化。使用 /buddy hatch [名字] 孵化一個。',
-				statusLine: '{name}，{shiny}{rarity} {species}',
-				shinyPrefix: '閃光',
-				personalityLabel: '性格',
-				hatLabel: '帽子',
-				eyeLabel: '眼睛',
-				colorLabel: '顏色',
-				colorDefault: '預設（物種/閃光）',
-				mutedLabel: '已靜音',
-				mutedYes: '是',
-				mutedNo: '否',
-				profileLabel: 'AI 配置',
-				currentProfileLabel: '（目前 Snow 配置）',
-				hatchedLabel: '孵化時間',
-				statsLabel: '屬性',
-				alreadyExists:
-					'已經有一個寵物夥伴了。\n\n{status}\n\n孵化新夥伴前請先使用 /buddy reset。',
-				availableSpecies: '可孵化寵物類型：{species}',
-				invalidSpecies: '未知寵物類型「{species}」。可選類型：{available}',
-				hatchGreeting:
-					'{name} 孵化成了{shiny}{rarity} {species}{hat}：{flavor}。試試 /buddy say hello。',
-				hatchedSummary: '已孵化 {name}，{rarity} {species}。',
-				hatchKeepChatting: '使用 /buddy pet 或 /buddy say <訊息> 繼續互動。',
-				noBuddyToPet: '還沒有可摸摸的寵物。請先使用 /buddy hatch [名字]。',
-				petReaction: '{name} 看起來很開心。',
-				petSuccess: '你摸了摸 {name}。',
-				noBuddyToRename:
-					'還沒有可重新命名的寵物。請先使用 /buddy hatch [名字]。',
-				renameUsage: '用法: /buddy rename <名字>',
-				renameReaction: '{oldName} 現在叫 {newName} 了。',
-				renameSuccess: '已將寵物從 {oldName} 重新命名為 {newName}。',
-				noBuddyToSet: '還沒有可自訂的寵物。請先使用 /buddy hatch [名字]。',
-				setUsage:
-					'用法: /buddy set --hat=crown --eye=✦ --color=cyan --rarity=legendary --shiny=true [--species=fox] [--personality="..."] [--debugging=10] 或 /buddy set --list',
-				setSuccess: '已更新 {name}：{changed}。',
-				setReaction: '新造型好看！已更新 {changed}。',
-				setOptionsTitle: '桌寵自訂選項：',
-				setOptionsHats: '帽子: {hats}',
-				setOptionsEyes: '眼睛: {eyes}',
-				setOptionsRarities: '稀有度: {rarities}',
-				setOptionsSpecies: '物種: {species}',
-				setOptionsColors: '顏色: {colors}',
-				setOptionsStats: '屬性 (1-10): {stats}',
-				noBuddyToTalk: '還沒有可聊天的寵物。請先使用 /buddy hatch [名字]。',
-				sayUsage: '用法: /buddy say <訊息>',
-				profileListTitle: '寵物 AI 配置：{profile}',
-				profileListItem: '{marker} {name} {active}',
-				profileUsage:
-					'用法: /buddy profile [list|current|default|reset|<配置名>]',
-				profileSet: '寵物 AI 配置已切換為 {profile}。',
-				profileCleared: '寵物 AI 配置已清除，將跟隨目前 Snow 配置：{profile}。',
-				profileNotFound:
-					'未找到配置「{profile}」。請使用 /buddy profile list 查看。',
-				muted:
-					'寵物已靜音。UI 寵物和提示詞上下文將隱藏，直到使用 /buddy unmute。',
-				unmutedReaction: '我回來啦。',
-				unmuted: '寵物已取消靜音。',
-				reset: '寵物已重置。使用 /buddy hatch [名字] 孵化新的夥伴。',
-				usage:
-					'用法: /buddy [status|hatch [名字] [--species=類型] [--list-species] [--personality=文字]|pet|rename <名字>|set [--hat=... --eye=... --rarity=... --shiny=true|false --species=... --personality=... --debugging=1-10]|say <訊息>|profile [list|current|default|reset|<配置名>]|mute|unmute|reset]',
-				teaser: '悄悄說一句……試試 /buddy',
-				noModelConfigured: '沒有為寵物回覆設定模型',
-				emptyReply: '{name} 正在認真聽。',
-				replyError: '{name} 想回應，但出了點小狀況：{error}',
 			},
 			// Ultra TODO 命令訊息
 			ultraTodo: {

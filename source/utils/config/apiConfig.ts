@@ -148,18 +148,6 @@ export interface MCPConfig {
 
 export interface AppConfig {
 	snowcfg: ApiConfig;
-	companion?: {
-		name: string;
-		personality: string;
-		hatchedAt: number;
-		rarity?: 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
-		species?: string;
-		eye?: string;
-		hat?: string;
-		shiny?: boolean;
-		stats?: Record<string, number>;
-	};
-	companionMuted?: boolean;
 }
 
 /**
@@ -277,18 +265,33 @@ export function getSnowConfigFilePath(): string {
 }
 
 const SYSTEM_PROMPT_FILE = join(resolveSnowConfigDir(), 'system-prompt.txt');
-const SYSTEM_PROMPT_JSON_FILE = join(resolveSnowConfigDir(), 'system-prompt.json');
+const SYSTEM_PROMPT_JSON_FILE = join(
+	resolveSnowConfigDir(),
+	'system-prompt.json',
+);
 const CUSTOM_HEADERS_FILE = join(resolveSnowConfigDir(), 'custom-headers.json');
 
-export const STATUSLINE_HOOKS_DIR = join(resolveSnowConfigDir(), 'plugin', 'statusline');
-export const SEARCH_ENGINES_DIR = join(resolveSnowConfigDir(), 'plugin', 'search_engines');
+export const STATUSLINE_HOOKS_DIR = join(
+	resolveSnowConfigDir(),
+	'plugin',
+	'statusline',
+);
+export const SEARCH_ENGINES_DIR = join(
+	resolveSnowConfigDir(),
+	'plugin',
+	'search_engines',
+);
 export const CUSTOM_HEADERS_PLUGIN_DIR = join(
 	resolveSnowConfigDir(),
 	'plugin',
 	'custom_headers',
 );
 export const GAMES_PLUGIN_DIR = join(resolveSnowConfigDir(), 'plugin', 'games');
-export const ANYPANEL_PLUGIN_DIR = join(resolveSnowConfigDir(), 'plugin', 'anypanel');
+export const ANYPANEL_PLUGIN_DIR = join(
+	resolveSnowConfigDir(),
+	'plugin',
+	'anypanel',
+);
 
 export type MCPConfigScope = 'global' | 'project';
 
@@ -561,7 +564,9 @@ export async function updateSnowConfig(
 		}
 	} catch (error) {
 		// Profiles system not available yet (during initialization), skip sync
-		log.debug('updateSnowConfig profiles system not available, skipping sync', {error});
+		log.debug('updateSnowConfig profiles system not available, skipping sync', {
+			error,
+		});
 	}
 
 	const currentConfig = activeProfileConfig ?? loadConfig();
@@ -582,7 +587,10 @@ export async function updateSnowConfig(
 			clearAllAgentCaches();
 		} catch (error) {
 			// Profiles system not available yet (during initialization), skip sync
-			log.debug('updateSnowConfig profile save failed, skipping sync', {error, activeProfileName});
+			log.debug('updateSnowConfig profile save failed, skipping sync', {
+				error,
+				activeProfileName,
+			});
 		}
 	}
 }
@@ -715,9 +723,7 @@ const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
  * Snow APP 会把规格序列化为 `{cookies, endpoints}`（可能存在于 `args`，
  * 可能是对象或 JSON 字符串），这里做兼容解析。
  */
-function parseMCPServerApiSpec(
-	value: unknown,
-): Record<string, unknown> | null {
+function parseMCPServerApiSpec(value: unknown): Record<string, unknown> | null {
 	if (typeof value === 'string') {
 		try {
 			const parsed: unknown = JSON.parse(value);
@@ -755,10 +761,7 @@ export function validateMCPConfig(config: Partial<MCPConfig>): string[] {
 				errors.push('Server name cannot be empty');
 			}
 
-			if (
-				server.type !== undefined &&
-				!supportedTypes.has(server.type)
-			) {
+			if (server.type !== undefined && !supportedTypes.has(server.type)) {
 				errors.push(`Server "${name}" has unsupported type "${server.type}"`);
 			}
 

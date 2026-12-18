@@ -25,9 +25,9 @@ export type SessionCommandErrorCode =
 	| 'SESSION_REQUIRED';
 
 export interface SessionCommandRequest {
-	/** Slash-style command name without leading slash, e.g. "buddy" or "tool-display". */
+	/** Slash-style command name without leading slash, e.g. "config" or "tool-display". */
 	command: string;
-	/** Remaining args string, e.g. "hatch 小雪 --species=fox". */
+	/** Remaining args string, e.g. "status" or "set terminalShell=pwsh". */
 	args?: string;
 	mode?: SessionCommandMode;
 	/** Explicit confirmation for medium/high risk writes. */
@@ -44,11 +44,11 @@ export interface SessionCommandResult {
 }
 
 export interface SessionCommandMeta {
-	/** Canonical command id used in allowlist, e.g. "buddy.hatch". */
+	/** Canonical command id used in allowlist, e.g. "config.status". */
 	id: string;
-	/** Top-level slash command name, e.g. "buddy". */
+	/** Top-level slash command name, e.g. "config". */
 	command: string;
-	/** Optional subcommand token, e.g. "hatch". Empty string means bare command / default. */
+	/** Optional subcommand token, e.g. "status". Empty string means bare command / default. */
 	subcommand?: string;
 	risk: SessionCommandRisk;
 	description: string;

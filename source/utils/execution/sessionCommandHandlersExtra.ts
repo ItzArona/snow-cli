@@ -1407,7 +1407,7 @@ export async function handleHelp(
 			commands: top,
 			total: commands.length,
 			examples: [
-				'snow cmd buddy status --json',
+				'snow cmd config status --json',
 				'snow cmd theme status --json',
 				'snow cmd session list --json',
 				'snow cmd goal status --json',

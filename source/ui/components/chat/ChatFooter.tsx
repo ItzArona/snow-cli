@@ -17,7 +17,6 @@ import {
 	type SelectionCopyResult,
 } from '../../../utils/events/selectionCopyEvents.js';
 import {getTodoService} from '../../../utils/execution/mcpToolsManager.js';
-import {CompanionSprite} from '../../../buddy/CompanionSprite.js';
 import type {ActiveBusyKind} from './statusVerbs.js';
 import type {ToolCorrectionStatusEvent} from '../../../utils/execution/toolCorrection.js';
 
@@ -407,11 +406,6 @@ const ChatFooter = React.memo(function ChatFooter(props: ChatFooterProps) {
 							</Suspense>
 						) : (
 							<>
-								<Box width="100%" paddingRight={1}>
-									<CompanionSprite
-										terminalColumns={Math.max(0, props.terminalWidth - 1)}
-									/>
-								</Box>
 								<ChatInput
 									onSubmit={props.onSubmit}
 									onCommand={props.onCommand}

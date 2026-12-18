@@ -50,7 +50,7 @@ const MAX_ATTEMPT_ERROR_CHARS = 1_500;
  *   model must see verbatim. Auto-repairing the command would hide the original
  *   failure and break the "run, read the error, then decide" debugging loop.
  * - `session-command-run`: mutates session/config state (yolo, profile, privacy
- *   rules, buddy reset...). A silent retry can repeat medium/high-risk writes
+ *   rules, permissions clear...). A silent retry can repeat medium/high-risk writes
  *   and bypass the confirmation semantics.
  * - `scheduler-schedule_task`: blocking wait. Retrying after a failure makes the
  *   user wait twice and breaks the "schedule exactly once" semantics.

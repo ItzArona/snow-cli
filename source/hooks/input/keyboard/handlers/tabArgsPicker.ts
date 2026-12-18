@@ -16,13 +16,11 @@ export function tabArgsPickerHandler(ctx: HandlerContext): boolean {
 	if (key.tab && !showCommands && !showFilePicker && !showArgsPicker) {
 		const text = buffer.text;
 		const rootMatch = text.match(/^\/([a-zA-Z0-9_:-]+)\s*$/);
-		const buddyProfileMatch = text.match(/^\/(buddy)\s+profile\s*$/);
 		const inlineTrigger = findInlineCommandTrigger(
 			text,
 			buffer.getCursorPosition(),
 		);
-		const cmdName =
-			rootMatch?.[1] ?? buddyProfileMatch?.[1] ?? inlineTrigger?.query ?? '';
+		const cmdName = rootMatch?.[1] ?? inlineTrigger?.query ?? '';
 		const cmdOpts = getCommandArgsOptions(cmdName, text);
 		if (cmdOpts.length > 0) {
 			setShowArgsPicker(true);

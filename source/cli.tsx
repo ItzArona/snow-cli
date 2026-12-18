@@ -293,7 +293,7 @@ Usage
   $ snow
   $ snow --ask "your prompt"
   $ snow --ask "your prompt" <sessionId>
-  $ snow cmd buddy status --json
+  $ snow cmd config status --json
   $ snow cmd tool-display compact --json
   $ snow cmd yolo on --yes --json
   $ snow --task "your task description"
@@ -319,7 +319,7 @@ Options
     --dev         Enable developer mode with persistent userId for testing
 
 		cmd           Run allowlisted session/slash control commands headlessly
-		              Example: snow cmd buddy hatch name --species=fox --json
+		              Example: snow cmd config status --json
 		              Flags: --json (machine output), --yes (confirm medium/high risk)
 
 		--sse         Start SSE server mode for external integration (foreground)

@@ -8,7 +8,6 @@ import './commands/pause.js';
 import './commands/continue.js';
 import './commands/backend.js';
 import './commands/branch.js';
-import './commands/buddy.js';
 import './commands/btw.js';
 import './commands/games.js';
 import './commands/clear.js';

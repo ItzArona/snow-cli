@@ -36,60 +36,6 @@ function meta(
  * from the control plane (even if a TUI slash handler exists).
  */
 export const SESSION_COMMAND_ALLOWLIST: SessionCommandMeta[] = [
-	// buddy
-	meta('buddy.status', 'buddy', 'read', 'Show buddy companion status', {
-		subcommand: 'status',
-	}),
-	meta('buddy.hatch', 'buddy', 'low_write', 'Hatch a new buddy companion', {
-		subcommand: 'hatch',
-	}),
-	meta('buddy.pet', 'buddy', 'low_write', 'Pet the buddy companion', {
-		subcommand: 'pet',
-	}),
-	meta('buddy.rename', 'buddy', 'low_write', 'Rename the buddy companion', {
-		subcommand: 'rename',
-	}),
-	meta(
-		'buddy.set',
-		'buddy',
-		'low_write',
-		'Customize buddy appearance and personality',
-		{
-			subcommand: 'set',
-		},
-	),
-	meta('buddy.mute', 'buddy', 'low_write', 'Mute buddy UI and prompt context', {
-		subcommand: 'mute',
-	}),
-	meta('buddy.unmute', 'buddy', 'low_write', 'Unmute buddy', {
-		subcommand: 'unmute',
-	}),
-	meta(
-		'buddy.profile',
-		'buddy',
-		'low_write',
-		'Buddy AI profile list/current/set',
-		{
-			subcommand: 'profile',
-		},
-	),
-	meta('buddy.reset', 'buddy', 'high_risk', 'Reset/remove buddy companion', {
-		subcommand: 'reset',
-		requiresConfirm: true,
-	}),
-	meta('buddy.species', 'buddy', 'read', 'List available buddy species', {
-		subcommand: 'species',
-	}),
-	meta(
-		'buddy.say',
-		'buddy',
-		'low_write',
-		'Send a message to the buddy companion',
-		{
-			subcommand: 'say',
-		},
-	),
-
 	// display / theme
 	meta('theme.status', 'theme', 'read', 'Show theme and display settings', {
 		subcommand: 'status',
@@ -474,7 +420,7 @@ export function getSessionCommandMetaById(
 
 /**
  * Resolve allowlist entry from raw command + args.
- * Supports dotted form: "buddy.hatch" as command with empty args.
+ * Supports dotted form: "mcp.status" as command with empty args.
  */
 export function resolveSessionCommandMeta(
 	command: string,
@@ -485,7 +431,7 @@ export function resolveSessionCommandMeta(
 		return undefined;
 	}
 
-	// Dotted form: buddy.hatch
+	// Dotted form: mcp.status
 	if (raw.includes('.')) {
 		const exact = byId.get(raw);
 		if (exact) {
@@ -510,9 +456,8 @@ export function resolveSessionCommandMeta(
 		}
 	}
 
-	// Bare command default (e.g. buddy -> buddy.status, mcp -> mcp.status)
+	// Bare command default (e.g. theme -> theme.status, mcp -> mcp.status)
 	const bareDefaults: Record<string, string> = {
-		buddy: 'buddy.status',
 		theme: 'theme.status',
 		statusline: 'statusline.status',
 		mcp: 'mcp.status',

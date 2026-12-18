@@ -47,15 +47,12 @@ test.after.always('cleanup sandbox configuration directory', () => {
 	}
 });
 
-test('allowlist includes buddy and display commands', t => {
+test('allowlist includes core and display commands', t => {
 	const ids = listSessionCommands().map(c => c.id);
-	t.true(ids.includes('buddy.hatch'));
-	t.true(ids.includes('buddy.status'));
-	t.true(ids.includes('buddy.set'));
+	t.false(ids.some(id => id === 'buddy' || id.startsWith('buddy.')));
 	t.true(ids.includes('tool-display'));
 	t.true(ids.includes('yolo'));
 	t.true(ids.includes('mcp.status'));
-	t.true(ids.includes('buddy.say'));
 	t.true(ids.includes('theme.status'));
 	t.true(ids.includes('mcp.reconnect'));
 	t.true(ids.includes('session.list'));
@@ -73,10 +70,10 @@ test('allowlist includes buddy and display commands', t => {
 });
 
 test('resolveSessionCommandMeta maps defaults and dotted form', t => {
-	t.is(resolveSessionCommandMeta('buddy')?.id, 'buddy.status');
-	t.is(resolveSessionCommandMeta('buddy', 'hatch Mochi')?.id, 'buddy.hatch');
-	t.is(resolveSessionCommandMeta('buddy.hatch')?.id, 'buddy.hatch');
+	t.is(resolveSessionCommandMeta('buddy')?.id, undefined);
 	t.is(resolveSessionCommandMeta('mcp')?.id, 'mcp.status');
+	t.is(resolveSessionCommandMeta('mcp', 'status')?.id, 'mcp.status');
+	t.is(resolveSessionCommandMeta('mcp.status')?.id, 'mcp.status');
 	t.is(resolveSessionCommandMeta('tool-display')?.id, 'tool-display');
 	t.is(resolveSessionCommandMeta('theme')?.id, 'theme.status');
 	t.is(resolveSessionCommandMeta('session')?.id, 'session.list');
@@ -97,28 +94,27 @@ test('resolveSessionCommandMeta maps defaults and dotted form', t => {
 test('needsConfirmation gates medium and high risk', t => {
 	const yolo = resolveSessionCommandMeta('yolo')!;
 	const simple = resolveSessionCommandMeta('simple')!;
-	const reset = resolveSessionCommandMeta('buddy', 'reset')!;
+	const clearPerms = resolveSessionCommandMeta('permissions', 'clear')!;
 
 	t.false(needsConfirmation(simple, 'agent', false));
 	t.true(needsConfirmation(yolo, 'agent', false));
 	t.false(needsConfirmation(yolo, 'agent', true));
-	t.true(needsConfirmation(reset, 'cli', false));
-	t.false(needsConfirmation(reset, 'cli', true));
+	t.true(needsConfirmation(clearPerms, 'cli', false));
+	t.false(needsConfirmation(clearPerms, 'cli', true));
 });
 
 test('parseCmdArgv extracts json and yes flags', t => {
 	const parsed = parseCmdArgv([
-		'buddy',
-		'hatch',
-		'Pip',
-		'--species=fox',
+		'config',
+		'set',
+		'terminalShell=pwsh',
 		'--json',
 		'--yes',
 	]);
 	t.true(parsed.json);
 	t.true(parsed.request.confirm);
-	t.is(parsed.request.command, 'buddy');
-	t.is(parsed.request.args, 'hatch Pip --species=fox');
+	t.is(parsed.request.command, 'config');
+	t.is(parsed.request.args, 'set terminalShell=pwsh');
 });
 
 test('runSessionCommand rejects unknown command', async t => {
@@ -648,14 +644,14 @@ test('runSessionCommand lists allowlist via session-command', async t => {
 	t.true((data.commands?.length ?? 0) > 5);
 });
 
-test('runSessionCommand buddy status returns structured data', async t => {
+test('runSessionCommand buddy is rejected as unknown command', async t => {
 	const result = await runSessionCommand({
 		command: 'buddy',
 		args: 'status',
 		mode: 'cli',
 	});
-	t.true(result.ok);
-	t.is(typeof (result.data as {exists?: boolean})?.exists, 'boolean');
+	t.false(result.ok);
+	t.is(result.code, 'UNKNOWN_COMMAND');
 });
 
 test('runSessionCommand export rejects invalid format', async t => {
@@ -837,19 +833,6 @@ test('runSessionCommand help ok', async t => {
 	t.true(Array.isArray(data.commands));
 	t.true((data.commands?.length ?? 0) > 5);
 	t.true(Array.isArray(data.examples));
-});
-
-test('runSessionCommand buddy say empty message fails clearly', async t => {
-	const result = await runSessionCommand({
-		command: 'buddy',
-		args: 'say',
-		mode: 'cli',
-	});
-	t.false(result.ok);
-	t.true(
-		result.code === 'INVALID_ARGS' || result.code === 'NOT_FOUND',
-		`expected INVALID_ARGS or NOT_FOUND, got ${result.code}`,
-	);
 });
 
 test('runSessionCommand unknown still UNKNOWN_COMMAND', async t => {
@@ -1173,7 +1156,6 @@ test('hardening: medium/high writes require confirm (table-driven)', async t => 
 		{command: 'loop', args: 'cancel fake-id'},
 		{command: 'skills', args: 'enable snow-docs'},
 		{command: 'skills', args: 'disable snow-docs'},
-		{command: 'buddy', args: 'reset'},
 	];
 
 	for (const [index, c] of confirmRequiredCases.entries()) {

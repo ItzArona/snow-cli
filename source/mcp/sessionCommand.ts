@@ -12,7 +12,7 @@ export const mcpTools = [
 	{
 		name: 'session-command-list',
 		description:
-			'List allowlisted Snow session/slash control-plane commands that agents may call (buddy, theme/simpleMode, yolo/plan status, mcp status, codebase, etc.). Returns risk tier and whether confirmation is required. Prefer this before session-command-run.',
+			'List allowlisted Snow session/slash control-plane commands that agents may call (theme/simpleMode, yolo/plan status, mcp status, codebase, config, etc.). Returns risk tier and whether confirmation is required. Prefer this before session-command-run.',
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -28,24 +28,24 @@ export const mcpTools = [
 	{
 		name: 'session-command-run',
 		description:
-			'Execute an allowlisted Snow session/slash control command without requiring the user to type /slash in the TUI. Examples: command="buddy.hatch" args with name/species; command="buddy" args="status"; command="tool-display" args="compact"; command="mcp" args="status"; command="privacy-rules.test" args=\'{"sample":"...","pattern":"..."}\'; command="privacy-rules.upsert" args=\'{"name":"...","pattern":"..."}\' confirm=true. JSON payloads in args are passed through verbatim. Medium/high risk writes require confirm=true. Returns stable JSON {ok, command, data, code, message}.',
+			'Execute an allowlisted Snow session/slash control command without requiring the user to type /slash in the TUI. Examples: command="config" args="status"; command="tool-display" args="compact"; command="mcp" args="status"; command="privacy-rules.test" args=\'{"sample":"...","pattern":"..."}\'; command="privacy-rules.upsert" args=\'{"name":"...","pattern":"..."}\' confirm=true. JSON payloads in args are passed through verbatim. Medium/high risk writes require confirm=true. Returns stable JSON {ok, command, data, code, message}.',
 		inputSchema: {
 			type: 'object',
 			properties: {
 				command: {
 					type: 'string',
 					description:
-						'Command id or slash name, e.g. "buddy", "buddy.hatch", "yolo", "tool-display", "mcp".',
+						'Command id or slash name, e.g. "config", "config.status", "yolo", "tool-display", "mcp".',
 				},
 				args: {
 					type: 'string',
 					description:
-						'Optional args string, e.g. "hatch 小雪 --species=fox", "on", "compact", "status".',
+						'Optional args string, e.g. "status", "on", "compact", "set terminalShell=pwsh".',
 				},
 				confirm: {
 					type: 'boolean',
 					description:
-						'Set true to confirm medium_write/high_risk commands (yolo on, profile switch, buddy reset, etc.).',
+						'Set true to confirm medium_write/high_risk commands (yolo on, profile switch, permissions clear, etc.).',
 				},
 			},
 			required: ['command'],

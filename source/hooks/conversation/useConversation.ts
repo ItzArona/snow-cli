@@ -3,13 +3,6 @@ import {getSnowConfig} from '../../utils/config/apiConfig.js';
 import type {Message} from '../../ui/components/chat/MessageList.js';
 import {sessionManager} from '../../utils/session/sessionManager.js';
 import {recordTurnContent, withTurnSpan} from '../../utils/telemetry/otel.js';
-import {getCompanion, isCompanionMuted} from '../../buddy/companion.js';
-import {
-	generateBuddyContextReply,
-	generateBuddyInProgressReply,
-	shouldGenerateBuddyInProgressReply,
-} from '../../buddy/buddyAi.js';
-import {companionReaction} from '../../buddy/companionEvents.js';
 import {extractThinkingContent} from './utils/thinkingExtractor.js';
 import {EncoderManager} from './core/encoderManager.js';
 import {
@@ -30,7 +23,6 @@ import {compressionCoordinator} from '../../utils/core/compressionCoordinator.js
 import {withLeadConversation} from '../../utils/core/conversationRuntime.js';
 import type {StreamRoundResult} from './core/conversationTypes.js';
 import type {
-	BuddyProgressEvent,
 	ConversationHandlerOptions,
 	ConversationUsage,
 } from './core/conversationTypes.js';
@@ -42,11 +34,6 @@ export type {
 import {logger} from '../../utils/core/logger.js';
 
 const log = logger.child('conversation:conversation');
-
-const BUDDY_IN_PROGRESS_COOLDOWN_MS = 45_000;
-let buddyInProgressActive = false;
-let lastBuddyInProgressAt = 0;
-let lastBuddyInProgressKey = '';
 
 /**
  * Handle conversation with streaming and tool calls.
@@ -115,18 +102,7 @@ async function runConversationWithTools(
 		toolSearchDisabled: options.toolSearchDisabled,
 	});
 
-	const onBuddyProgress: ConversationHandlerOptions['onBuddyProgress'] =
-		event => {
-			void triggerBuddyInProgressReaction(
-				conversationMessages,
-				controller.signal,
-				event,
-			);
-		};
-	const runtimeOptions: ConversationHandlerOptions = {
-		...options,
-		onBuddyProgress,
-	};
+	const runtimeOptions: ConversationHandlerOptions = options;
 
 	await appendUserMessageAndSyncContext({
 		conversationMessages,
@@ -378,13 +354,6 @@ async function runConversationWithTools(
 				if (hookResult.shouldContinue) {
 					continue;
 				}
-
-				// Buddy 气泡是装饰性二次 LLM 调用，绝不能阻塞主轮次收尾。
-				// 以前 await 它会导致 isStreaming 一直 true，UI 卡在“收尾中...”数秒。
-				void triggerBuddyContextReaction(
-					conversationMessages,
-					controller.signal,
-				);
 			}
 
 			break;
@@ -408,84 +377,6 @@ async function runConversationWithTools(
 	}
 
 	return {usage: accumulatedUsage};
-}
-
-async function triggerBuddyContextReaction(
-	conversationMessages: ChatMessage[],
-	abortSignal: AbortSignal,
-): Promise<void> {
-	if (abortSignal.aborted || isCompanionMuted()) {
-		return;
-	}
-
-	const companion = getCompanion();
-	if (!companion) {
-		return;
-	}
-
-	try {
-		const reply = await generateBuddyContextReply(
-			companion,
-			conversationMessages,
-			abortSignal,
-		);
-		if (!abortSignal.aborted && !isCompanionMuted() && reply.trim()) {
-			companionReaction(reply);
-		}
-	} catch (error) {
-		console.error('Failed to generate buddy context reaction:', error);
-	}
-}
-
-async function triggerBuddyInProgressReaction(
-	conversationMessages: ChatMessage[],
-	abortSignal: AbortSignal,
-	event: BuddyProgressEvent,
-): Promise<void> {
-	if (abortSignal.aborted || isCompanionMuted() || buddyInProgressActive) {
-		return;
-	}
-
-	const eventKey = `${event.stage}:${event.summary ?? ''}`;
-	const now = Date.now();
-	if (
-		eventKey === lastBuddyInProgressKey ||
-		now - lastBuddyInProgressAt < BUDDY_IN_PROGRESS_COOLDOWN_MS
-	) {
-		return;
-	}
-
-	const companion = getCompanion();
-	if (!companion) {
-		return;
-	}
-
-	const context = {
-		stage: event.stage,
-		summary: event.summary,
-		conversationMessages,
-	};
-	if (!shouldGenerateBuddyInProgressReply(companion, context)) {
-		return;
-	}
-
-	buddyInProgressActive = true;
-	try {
-		const reply = await generateBuddyInProgressReply(
-			companion,
-			context,
-			abortSignal,
-		);
-		if (!abortSignal.aborted && !isCompanionMuted() && reply.trim()) {
-			lastBuddyInProgressAt = Date.now();
-			lastBuddyInProgressKey = eventKey;
-			companionReaction(reply);
-		}
-	} catch (error) {
-		console.error('Failed to generate buddy in-progress reaction:', error);
-	} finally {
-		buddyInProgressActive = false;
-	}
 }
 
 function mergeUsage(

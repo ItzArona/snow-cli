@@ -53,7 +53,7 @@ function isStatusOnlyArgs(meta: SessionCommandMeta, args?: string): boolean {
 		) {
 			return false;
 		}
-		// Write subcommands resolved via dotted form (e.g. buddy.reset) keep write risk.
+		// Write subcommands resolved via dotted form (e.g. permissions.clear) keep write risk.
 		const sub = meta.subcommand?.toLowerCase();
 		if (
 			sub &&
@@ -77,14 +77,14 @@ function normalizeCommandInput(request: SessionCommandRequest): {
 	let command = (request.command ?? '').trim().replace(/^\//, '');
 	let args = request.args?.trim() || undefined;
 
-	// Support "buddy hatch foo" entirely in command field
+	// Support "config set maxTokens=4096" entirely in command field
 	if (command.includes(' ') && !args) {
 		const parts = command.split(/\s+/).filter(Boolean);
 		command = parts[0] ?? '';
 		args = parts.slice(1).join(' ') || undefined;
 	}
 
-	// Support dotted command: buddy.hatch + optional args
+	// Support dotted command: mcp.status + optional args
 	if (command.includes('.')) {
 		const [top, ...rest] = command.split('.');
 		const sub = rest.join('.');
@@ -190,7 +190,7 @@ export async function runSessionCommand(
 		// keep as-is; handler normalizes
 		handlerArgs = args;
 	} else if (resolved.subcommand && !args) {
-		// bare default like buddy -> status: pass empty
+		// bare default like mcp -> status: pass empty
 		handlerArgs = undefined;
 	}
 
@@ -214,7 +214,7 @@ export async function runSessionCommand(
 
 /**
  * Parse CLI argv after `snow cmd` into a SessionCommandRequest.
- * Example: ["buddy", "hatch", "Fox", "--species=fox", "--json", "--yes"]
+ * Example: ["config", "set", "terminalShell=pwsh", "--json", "--yes"]
  */
 export function parseCmdArgv(argv: string[]): {
 	request: SessionCommandRequest;
@@ -257,7 +257,7 @@ export async function runCliSessionCommand(argv: string[]): Promise<number> {
 			ok: false,
 			code: 'INVALID_ARGS',
 			message:
-				'Usage: snow cmd <command> [args...] [--json] [--yes]\nExample: snow cmd buddy status --json',
+				'Usage: snow cmd <command> [args...] [--json] [--yes]\nExample: snow cmd config status --json',
 			commandsHint: 'snow cmd session-command list --json',
 		};
 		if (json) {

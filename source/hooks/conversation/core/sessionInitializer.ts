@@ -3,7 +3,6 @@ import {sessionManager} from '../../../utils/session/sessionManager.js';
 import {getTodoService} from '../../../utils/execution/mcpToolsManager.js';
 import {formatTodoContext} from '../../../utils/core/todoPreprocessor.js';
 import {getSystemPromptForMode} from '../../../prompt/systemPrompt.js';
-import {getCompanionSystemPromptAddon} from '../../../buddy/prompt.js';
 
 /**
  * Initialize conversation session and TODO context
@@ -41,13 +40,10 @@ export async function initializeConversationSession(
 		toolSearchDisabled,
 		teamMode,
 	);
-	const companionPromptAddon = getCompanionSystemPromptAddon();
 	const conversationMessages: ChatMessage[] = [
 		{
 			role: 'system',
-			content: companionPromptAddon
-				? `${baseSystemPrompt}\n\n${companionPromptAddon}`
-				: baseSystemPrompt,
+			content: baseSystemPrompt,
 		},
 	];
 

@@ -19,16 +19,6 @@ export type ConversationUsage = {
 	cached_tokens?: number;
 };
 
-export type BuddyProgressEvent = {
-	stage:
-		| 'thinking_started'
-		| 'answer_started'
-		| 'tool_calls_ready'
-		| 'tool_execution_started'
-		| 'tool_results_ready';
-	summary?: string;
-};
-
 export type ConversationHandlerOptions = {
 	userContent: string;
 	// Before hooks, file expansion or vision conversion. null = automatic turn.
@@ -93,7 +83,6 @@ export type ConversationHandlerOptions = {
 	onCompressionStatus?: (status: CompressionStatus | null) => void;
 	onThinkingStatus?: (status: ThinkingStatus | null) => void;
 	setIsAutoCompressing?: (value: boolean) => void;
-	onBuddyProgress?: (event: BuddyProgressEvent) => void;
 	pauseGate?: PauseGate;
 };
 

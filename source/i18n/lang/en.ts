@@ -1043,8 +1043,6 @@ export const en: TranslationKeys = {
 				'Toggle tool-call correction: the basic model repairs failed tool arguments and the call is retried. Usage: /tool-correction [on|off|status]',
 			simple: 'Toggle theme simple mode. Usage: /simple [on|off|status]',
 			tui: 'Switch chat UI between classic inline mode and full-screen TUI (fixed header/input, virtual scrolling, mouse wheel). Usage: /tui [fullscreen|classic|status]',
-			buddy:
-				'Manage your terminal companion. Usage: /buddy [hatch|pet|rename|set|say|mute|unmute|status|reset]',
 			toolSearch:
 				'Toggle Tool Search (progressive tool loading). Enabled by default to save context',
 			hybridCompress:
@@ -1211,79 +1209,6 @@ export const en: TranslationKeys = {
 				disabled: 'Speedometer: Disabled',
 				statusEnabled: 'Speedometer: Enabled',
 				statusDisabled: 'Speedometer: Disabled',
-			},
-			// Buddy command messages
-			buddy: {
-				noCompanion:
-					'No buddy has hatched yet. Use /buddy hatch [name] to hatch one.',
-				statusLine: '{name} the {shiny}{rarity} {species}',
-				shinyPrefix: 'shiny ',
-				personalityLabel: 'Personality',
-				hatLabel: 'Hat',
-				eyeLabel: 'Eye',
-				colorLabel: 'Color',
-				colorDefault: 'default (species/shiny)',
-				mutedLabel: 'Muted',
-				mutedYes: 'yes',
-				mutedNo: 'no',
-				profileLabel: 'AI Profile',
-				currentProfileLabel: '(current Snow profile)',
-				hatchedLabel: 'Hatched',
-				statsLabel: 'Stats',
-				alreadyExists:
-					'A buddy already exists.\n\n{status}\n\nUse /buddy reset before hatching a new one.',
-				availableSpecies: 'Available buddy species: {species}',
-				invalidSpecies:
-					'Unknown buddy species "{species}". Available species: {available}',
-				hatchGreeting:
-					'{name} hatched as a{shiny} {rarity} {species}{hat}: {flavor}. Try /buddy say hello.',
-				hatchedSummary: 'Hatched {name} the {rarity} {species}.',
-				hatchKeepChatting:
-					'Use /buddy pet or /buddy say <message> to keep chatting.',
-				noBuddyToPet: 'No buddy to pet yet. Use /buddy hatch [name] first.',
-				petReaction: '{name} seems pleased.',
-				petSuccess: 'You pet {name}.',
-				noBuddyToRename:
-					'No buddy to rename yet. Use /buddy hatch [name] first.',
-				renameUsage: 'Usage: /buddy rename <name>',
-				renameReaction: '{oldName} is now {newName}.',
-				renameSuccess: 'Renamed buddy from {oldName} to {newName}.',
-				noBuddyToSet:
-					'No buddy to customize yet. Use /buddy hatch [name] first.',
-				setUsage:
-					'Usage: /buddy set --hat=crown --eye=✦ --color=cyan --rarity=legendary --shiny=true [--species=fox] [--personality="..."] [--debugging=10] or /buddy set --list',
-				setSuccess: 'Updated {name}: {changed}.',
-				setReaction: 'Looking sharp! Updated {changed}.',
-				setOptionsTitle: 'Buddy customization options:',
-				setOptionsHats: 'Hats: {hats}',
-				setOptionsEyes: 'Eyes: {eyes}',
-				setOptionsRarities: 'Rarities: {rarities}',
-				setOptionsSpecies: 'Species: {species}',
-				setOptionsColors: 'Colors: {colors}',
-				setOptionsStats: 'Stats (1-10): {stats}',
-				noBuddyToTalk:
-					'No buddy to talk to yet. Use /buddy hatch [name] first.',
-				sayUsage: 'Usage: /buddy say <message>',
-				profileListTitle: 'Buddy AI profile: {profile}',
-				profileListItem: '{marker} {name} {active}',
-				profileUsage:
-					'Usage: /buddy profile [list|current|default|reset|<profile>]',
-				profileSet: 'Buddy AI profile set to {profile}.',
-				profileCleared:
-					'Buddy AI profile cleared. It will follow current Snow profile: {profile}.',
-				profileNotFound:
-					'Profile "{profile}" not found. Use /buddy profile list.',
-				muted:
-					'Buddy muted. UI companion and prompt context are hidden until /buddy unmute.',
-				unmutedReaction: 'I am back.',
-				unmuted: 'Buddy unmuted.',
-				reset: 'Buddy reset. Use /buddy hatch [name] to hatch a new companion.',
-				usage:
-					'Usage: /buddy [status|hatch [name] [--species=species] [--list-species] [--personality=text]|pet|rename <name>|set [--hat=... --eye=... --rarity=... --shiny=true|false --species=... --personality=... --debugging=1-10]|say <message>|profile [list|current|default|reset|<profile>]|mute|unmute|reset]',
-				teaser: 'Psst... try /buddy',
-				noModelConfigured: 'No model configured for buddy reply',
-				emptyReply: '{name} is listening.',
-				replyError: '{name} wanted to reply, but something went wrong: {error}',
 			},
 			// Ultra TODO command messages
 			ultraTodo: {

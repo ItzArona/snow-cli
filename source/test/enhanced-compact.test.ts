@@ -511,7 +511,6 @@ function loopFixture(alwaysReject = false, continueWithoutTools = false) {
 			handleOnStopHooks: async () => ({
 				shouldContinue: continueWithoutTools && requests === 1,
 			}),
-			triggerBuddyContextReaction() {},
 			connectionManager: {notifyMessageProcessingCompleted: async () => {}},
 			mockImport: async () => ({clearConversationContext() {}}),
 		},

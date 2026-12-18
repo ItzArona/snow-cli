@@ -11,7 +11,6 @@ import {getCustomCommands} from '../../utils/commands/custom.js';
 import {commandUsageManager} from '../../utils/session/commandUsageManager.js';
 import {runningSubAgentTracker} from '../../utils/execution/runningSubAgentTracker.js';
 import {teamTracker} from '../../utils/execution/teamTracker.js';
-import {getAllProfiles} from '../../utils/config/configManager.js';
 import {
 	findInlineCommandTrigger,
 	isInlineCommand,
@@ -58,7 +57,6 @@ export const COMMAND_ARGS_HINTS: Record<string, string> = {
 	codebase: '[on|off|status]',
 	'auto-format': '[on|off|status]',
 	'tool-correction': '[on|off|status]',
-	buddy: '[status|hatch|pet|rename|set|say|profile|mute|unmute|reset]',
 	simple: '[on|off|status]',
 	'add-dir': '[path]',
 	loop: '[daemon] <interval> <prompt> | daily HH:mm <prompt> | at HH:mm <prompt> | list | tasks | cancel <id>',
@@ -96,19 +94,6 @@ export const COMMAND_ARGS_OPTIONS: Record<string, CommandArgOption[]> = {
 	codebase: ['on', 'off', 'status'],
 	'auto-format': ['on', 'off', 'status'],
 	'tool-correction': ['on', 'off', 'status'],
-	buddy: [
-		'status',
-		'hatch',
-		'pet',
-		'rename',
-		'set',
-		'customize',
-		'say',
-		'profile',
-		'mute',
-		'unmute',
-		'reset',
-	],
 	simple: ['on', 'off', 'status'],
 	reindex: ['-force'],
 	role: ['-l', '-d'],
@@ -126,30 +111,10 @@ export const COMMAND_ARGS_OPTIONS: Record<string, CommandArgOption[]> = {
 	speedometer: ['on', 'off', 'status'],
 };
 
-function getBuddyProfileArgOptions(): CommandArgOption[] {
-	return [
-		'list',
-		'current',
-		'default',
-		'reset',
-		...getAllProfiles().map(profile => ({
-			label: `${profile.name}${profile.isActive ? ' (active)' : ''}`,
-			value: profile.name,
-		})),
-	];
-}
-
 export function getCommandArgsOptions(
 	commandName: string,
 	inputText?: string,
 ): CommandArgOption[] {
-	if (
-		commandName === 'buddy' &&
-		/^\/buddy\s+profile\s*$/.test(inputText ?? '')
-	) {
-		return getBuddyProfileArgOptions();
-	}
-
 	if (commandName === 'config' && /^\/config\s+set\s*$/.test(inputText ?? '')) {
 		return [
 			'terminalShell=auto',
@@ -413,12 +378,6 @@ export function useCommandPanel(
 				description:
 					t.commandPanel.commands.tui ||
 					'Switch chat UI between classic and full-screen TUI. Usage: /tui [fullscreen|classic|status]',
-			},
-			{
-				name: 'buddy',
-				description:
-					t.commandPanel.commands.buddy ||
-					'Manage your terminal companion. Usage: /buddy [hatch|pet|rename|set|say|mute|unmute|status|reset]',
 			},
 			{
 				name: 'tool-search',

@@ -10,7 +10,6 @@ import {listSessionCommands} from './sessionCommandRegistry.js';
 
 /** Top-level names expected to exist both in plane allowlist and TUI slash surface. */
 export const PLANE_TUI_OVERLAP_COMMANDS: readonly string[] = [
-	'buddy',
 	'simple',
 	'tool-display',
 	'think-display',
@@ -46,7 +45,6 @@ export const PLANE_TUI_OVERLAP_COMMANDS: readonly string[] = [
 
 /** Critical TUI command modules that should remain present while dual-path exists. */
 export const CRITICAL_TUI_COMMAND_MODULES: readonly string[] = [
-	'buddy.ts',
 	'yolo.ts',
 	'mcp.ts',
 	'simple.ts',

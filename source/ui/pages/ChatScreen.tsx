@@ -38,7 +38,6 @@ import {useFullScreen} from '../../hooks/ui/useFullScreen.js';
 import {useElapsedSeconds} from '../../hooks/ui/useElapsedSeconds.js';
 import type {ActiveBusyKind} from '../components/chat/statusVerbs.js';
 import {resetTerminal} from '../../utils/execution/terminal.js';
-import {useBuddyNotification} from '../../buddy/useBuddyNotification.js';
 import {connectService} from '../../utils/connect/service.js';
 
 const MIN_TERMINAL_HEIGHT = 10;
@@ -61,7 +60,6 @@ export default function ChatScreen({
 	const projectName = getProjectName(workingDirectory);
 	const {theme} = useTheme();
 	const {columns: terminalWidth, rows: terminalHeight} = useTerminalSize();
-	useBuddyNotification();
 
 	useEffect(() => {
 		void connectService.start();
