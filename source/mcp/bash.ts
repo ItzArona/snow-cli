@@ -1,4 +1,6 @@
 import {spawn, spawnSync} from 'child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 // Type definitions
 import type {CommandExecutionResult} from './types/bash.types.js';
 // Utility functions
@@ -38,6 +40,13 @@ import {getDisableBashAiSummary} from '../utils/config/projectSettings.js';
 import {getConversationContext} from '../utils/codebase/conversationContext.js';
 import {buildSessionIdentityEnv} from '../utils/execution/sessionIdentityEnv.js';
 import {getTerminalShellPreference} from '../utils/config/unifiedSettings.js';
+import {
+	escapePosixSingleQuoted,
+	escapePowerShellSingleQuoted,
+	resolveTerminalProfile,
+	toPosixPathForGitBash,
+	type TerminalProfileShellKind,
+} from '../utils/config/terminalProfile.js';
 
 // Global flag to track if command should be moved to background
 let shouldMoveToBackground = false;
@@ -212,18 +221,120 @@ export class TerminalCommandService {
 	}
 
 	/**
+	 * Locate an available Git Bash executable on Windows when user selects `git-bash`.
+	 */
+	private findWindowsGitBash(): string | null {
+		const programFiles = process.env['ProgramFiles'] || 'C:\\Program Files';
+		const programFilesX86 =
+			process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+		const localAppData = process.env['LOCALAPPDATA'] || '';
+		const candidates = [
+			path.join(programFiles, 'Git', 'bin', 'bash.exe'),
+			path.join(programFiles, 'Git', 'usr', 'bin', 'bash.exe'),
+			path.join(programFilesX86, 'Git', 'bin', 'bash.exe'),
+			...(localAppData
+				? [path.join(localAppData, 'Programs', 'Git', 'bin', 'bash.exe')]
+				: []),
+		];
+
+		for (const candidate of candidates) {
+			if (fs.existsSync(candidate)) {
+				return candidate;
+			}
+		}
+
+		// Check `where git` / `where bash` so Git installed on non-C drives (e.g. D:\Git)
+		// is preferred over Windows System32 WSL bash.exe stub.
+		try {
+			const whereGit = spawnSync('where', ['git'], {
+				windowsHide: true,
+				encoding: 'utf8',
+			});
+			if (!whereGit.error && whereGit.status === 0 && whereGit.stdout) {
+				for (const line of whereGit.stdout.split(/\r?\n/)) {
+					const gitExe = line.trim();
+					if (!gitExe) continue;
+					const gitRoot = path.dirname(path.dirname(gitExe));
+					const gitBashCandidates = [
+						path.join(gitRoot, 'bin', 'bash.exe'),
+						path.join(gitRoot, 'usr', 'bin', 'bash.exe'),
+					];
+					for (const candidate of gitBashCandidates) {
+						if (fs.existsSync(candidate)) {
+							return candidate;
+						}
+					}
+				}
+			}
+		} catch (error) {
+			log.debug('Failed to resolve Git Bash from `where git`', {error});
+		}
+
+		try {
+			const whereBash = spawnSync('where', ['bash'], {
+				windowsHide: true,
+				encoding: 'utf8',
+			});
+			if (!whereBash.error && whereBash.status === 0 && whereBash.stdout) {
+				const bashPaths = whereBash.stdout
+					.split(/\r?\n/)
+					.map(line => line.trim())
+					.filter(Boolean);
+				const nonWslBash = bashPaths.find(
+					p =>
+						!/\\system32\\bash\.exe$/i.test(p) &&
+						!/\\windowsapps\\bash\.exe$/i.test(p) &&
+						fs.existsSync(p),
+				);
+				if (nonWslBash) {
+					return nonWslBash;
+				}
+			}
+		} catch (error) {
+			log.debug('Failed to probe bash via `where bash` on Windows', {error});
+		}
+
+		try {
+			const probe = spawnSync('bash', ['--version'], {
+				windowsHide: true,
+				stdio: 'ignore',
+			});
+			if (!probe.error && probe.status === 0) {
+				return 'bash';
+			}
+		} catch (error) {
+			log.debug('Failed to probe bash in PATH on Windows', {error});
+		}
+
+		return null;
+	}
+
+	/**
 	 * Select an available local shell on Windows.
 	 * Tries preferred shell first, then falls back to alternatives.
 	 */
 	private selectAvailableWindowsShell(
 		preferred: 'pwsh' | 'powershell' | null,
 	): {
-		shell: 'pwsh' | 'powershell' | 'cmd';
+		shell: string;
+		shellKind: TerminalProfileShellKind;
 		isPowerShell: boolean;
 	} {
 		const userPref = getTerminalShellPreference(
 			this.workingDirectory,
 		).toLowerCase();
+
+		if (userPref === 'git-bash') {
+			const gitBashPath = this.findWindowsGitBash();
+			if (gitBashPath) {
+				return {
+					shell: gitBashPath,
+					shellKind: 'bash',
+					isPowerShell: false,
+				};
+			}
+		}
+
 		const primary: 'pwsh' | 'powershell' | 'cmd' =
 			userPref === 'cmd' || userPref === 'pwsh' || userPref === 'powershell'
 				? userPref
@@ -244,12 +355,12 @@ export class TerminalCommandService {
 		for (const candidate of candidates) {
 			try {
 				if (candidate === 'cmd') {
-					const probe = spawnSync('cmd', ['/c', 'echo'], {
+					const probe = spawnSync('cmd', ['/d', '/c', 'echo'], {
 						windowsHide: true,
 						stdio: 'ignore',
 					});
 					if (!probe.error) {
-						return {shell: 'cmd', isPowerShell: false};
+						return {shell: 'cmd', shellKind: 'cmd', isPowerShell: false};
 					}
 					continue;
 				}
@@ -264,7 +375,11 @@ export class TerminalCommandService {
 				);
 
 				if (!probe.error) {
-					return {shell: candidate, isPowerShell: true};
+					return {
+						shell: candidate,
+						shellKind: 'powershell',
+						isPowerShell: true,
+					};
 				}
 			} catch (error) {
 				// Ignore probe errors and continue fallback.
@@ -275,7 +390,129 @@ export class TerminalCommandService {
 			}
 		}
 
-		return {shell: 'cmd', isPowerShell: false};
+		return {shell: 'cmd', shellKind: 'cmd', isPowerShell: false};
+	}
+
+	/**
+	 * Resolve shell binary, arguments and environment for local command execution,
+	 * applying Snow CLI's configurable terminal profile isolation and UTF-8 hygiene.
+	 */
+	private resolveLocalShellInvocation(command: string): {
+		shell: string;
+		shellArgs: string[];
+		profileEnv: Record<string, string>;
+		windowsVerbatimArguments?: boolean;
+	} {
+		const isWindows = process.platform === 'win32';
+
+		if (isWindows) {
+			const preferredPowerShell = detectWindowsPowerShell();
+			const selectedShell =
+				this.selectAvailableWindowsShell(preferredPowerShell);
+			const profile = resolveTerminalProfile(
+				selectedShell.shellKind,
+				this.workingDirectory,
+			);
+
+			if (selectedShell.shellKind === 'powershell') {
+				const profileLoader =
+					profile.mode !== 'user' && profile.profilePath
+						? `. ${escapePowerShellSingleQuoted(profile.profilePath)}; `
+						: '';
+				const utf8WrappedCommand = `& { ${profileLoader}$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false); $global:LASTEXITCODE = $null; ${command}; $commandSucceeded = $?; $commandExitCode = $LASTEXITCODE; if ($commandExitCode -ne $null) { exit $commandExitCode }; if (-not $commandSucceeded) { exit 1 } }`;
+				const shellArgs =
+					profile.mode === 'user'
+						? ['-Command', utf8WrappedCommand]
+						: ['-NoProfile', '-Command', utf8WrappedCommand];
+				return {
+					shell: selectedShell.shell,
+					shellArgs,
+					profileEnv: profile.env,
+				};
+			}
+
+			if (selectedShell.shellKind === 'bash') {
+				const posixProfilePath = profile.profilePath
+					? toPosixPathForGitBash(profile.profilePath)
+					: null;
+				if (profile.mode === 'user') {
+					return {
+						shell: selectedShell.shell,
+						shellArgs: ['-ic', command],
+						profileEnv: profile.env,
+					};
+				}
+				const wrappedBash = posixProfilePath
+					? `if [ -f ${escapePosixSingleQuoted(
+							posixProfilePath,
+					  )} ]; then . ${escapePosixSingleQuoted(
+							posixProfilePath,
+					  )}; fi\n${command}`
+					: command;
+				return {
+					shell: selectedShell.shell,
+					shellArgs: ['--noprofile', '--norc', '-c', wrappedBash],
+					profileEnv: profile.env,
+				};
+			}
+
+			// CMD on Windows: use /d to suppress user AutoRun registry scripts unless mode === 'user'
+			// Note: cmd.exe converts arguments from UTF-16LE to the active OEM code page on startup,
+			// so calling chcp 65001 first via a separate line or using Snow's managed profile ensures
+			// child processes (python, node, git) inherit UTF-8 code page + env cleanly.
+			const cmdPrefix =
+				profile.mode !== 'user' && profile.profilePath
+					? `call "${profile.profilePath.replace(/"/g, '""')}" >nul 2>&1 & `
+					: 'chcp 65001>nul && ';
+			const cmdArgs =
+				profile.mode === 'user'
+					? ['/s', '/c', `"${cmdPrefix}${command}"`]
+					: ['/d', '/s', '/c', `"${cmdPrefix}${command}"`];
+			return {
+				shell: selectedShell.shell,
+				shellArgs: cmdArgs,
+				profileEnv: profile.env,
+				windowsVerbatimArguments: true,
+			};
+		}
+
+		// POSIX (Linux / macOS)
+		const profile = resolveTerminalProfile('bash', this.workingDirectory);
+		const bashProbe = spawnSync('bash', ['--version'], {stdio: 'ignore'});
+		const hasBash = !bashProbe.error && bashProbe.status === 0;
+
+		if (profile.mode === 'user') {
+			return {
+				shell: hasBash ? 'bash' : 'sh',
+				shellArgs: hasBash ? ['-lc', command] : ['-c', command],
+				profileEnv: profile.env,
+			};
+		}
+
+		const wrappedPosix = profile.profilePath
+			? `if [ -f ${escapePosixSingleQuoted(
+					profile.profilePath,
+			  )} ]; then . ${escapePosixSingleQuoted(
+					profile.profilePath,
+			  )}; fi\n${command}`
+			: command;
+
+		if (hasBash) {
+			return {
+				shell: 'bash',
+				shellArgs: ['--noprofile', '--norc', '-c', wrappedPosix],
+				profileEnv: profile.env,
+			};
+		}
+
+		return {
+			shell: 'sh',
+			shellArgs: ['-c', wrappedPosix],
+			profileEnv: {
+				...profile.env,
+				ENV: '',
+			},
+		};
 	}
 
 	/**
@@ -350,32 +587,11 @@ export class TerminalCommandService {
 				);
 			}
 
-			// Local execution: Execute command using system default shell and register the process.
+			// Local execution: Execute command using configured shell & isolated Snow profile.
 			// Using spawn (instead of exec) avoids relying on inherited stdio and is
 			// more resilient in some terminals where `exec` can fail with `spawn EBADF`.
-			const isWindows = process.platform === 'win32';
-
-			// Detect shell type using the same logic as promptHelpers
-			let shell: string;
-			let shellArgs: string[];
-
-			if (isWindows) {
-				const preferredPowerShell = detectWindowsPowerShell();
-				const selectedShell =
-					this.selectAvailableWindowsShell(preferredPowerShell);
-				shell = selectedShell.shell;
-
-				if (selectedShell.isPowerShell) {
-					const utf8WrappedCommand = `& { $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(); ${command}; $commandSucceeded = $?; $commandExitCode = $LASTEXITCODE; if ($commandExitCode -ne $null) { exit $commandExitCode }; if (-not $commandSucceeded) { exit 1 } }`;
-					shellArgs = ['-NoProfile', '-Command', utf8WrappedCommand];
-				} else {
-					const utf8Command = `chcp 65001>nul && ${command}`;
-					shellArgs = ['/c', utf8Command];
-				}
-			} else {
-				shell = 'sh';
-				shellArgs = ['-c', command];
-			}
+			const {shell, shellArgs, profileEnv, windowsVerbatimArguments} =
+				this.resolveLocalShellInvocation(command);
 
 			// Prefer conversation context to avoid sessionManager <-> bash circular imports.
 			const sessionId = getConversationContext()?.sessionId;
@@ -389,12 +605,10 @@ export class TerminalCommandService {
 				cwd: this.workingDirectory,
 				stdio: ['pipe', 'pipe', 'pipe'], // Enable stdin for interactive input
 				windowsHide: true,
+				...(windowsVerbatimArguments ? {windowsVerbatimArguments: true} : {}),
 				env: {
 					...identityEnv,
-					...(process.platform !== 'win32' && {
-						LANG: 'en_US.UTF-8',
-						LC_ALL: 'en_US.UTF-8',
-					}),
+					...profileEnv,
 				},
 			});
 

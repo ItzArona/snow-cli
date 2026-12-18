@@ -366,6 +366,16 @@ export const zhTW: TranslationKeys = {
 		maxRetries: '最大重試次數:',
 		retryDelayMs: '重試間隔(毫秒):',
 		terminalShell: '終端 Shell 偏好:',
+		terminalProfileMode: '終端 Profile 策略:',
+		terminalProfilePath: '自訂終端 Profile 路徑:',
+		terminalProfileModeManaged:
+			'managed (預設: 隔離使用者 profile，使用 Snow 可配置 UTF-8 profile/.bashrc)',
+		terminalProfileModeCustom:
+			'custom (隔離使用者 profile，載入指定路徑的自訂 profile/.bashrc)',
+		terminalProfileModeNone:
+			'none (不載入任何 profile，僅注入 UTF-8/Python 防亂碼環境變數)',
+		terminalProfileModeUser:
+			'user (允許載入系統使用者預設 profile / ~/.bashrc)',
 		toolResultTokenLimit: '工具返回結果限制(%):',
 		toolResultTokenLimitHint:
 			'算法: maxContextTokens × {percentage}% = {actualLimit} tokens',

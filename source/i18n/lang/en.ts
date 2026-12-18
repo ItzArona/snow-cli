@@ -391,6 +391,15 @@ export const en: TranslationKeys = {
 		maxRetries: 'Max Retries:',
 		retryDelayMs: 'Retry Delay (ms):',
 		terminalShell: 'Terminal Shell:',
+		terminalProfileMode: 'Terminal Profile Mode:',
+		terminalProfilePath: 'Custom Terminal Profile:',
+		terminalProfileModeManaged:
+			'managed (Default: isolated Snow UTF-8 profile/.bashrc)',
+		terminalProfileModeCustom:
+			'custom (Isolated custom profile/.bashrc file path)',
+		terminalProfileModeNone:
+			'none (No profile file, UTF-8/Python env hygiene only)',
+		terminalProfileModeUser: 'user (Allow system user profile / ~/.bashrc)',
 		toolResultTokenLimit: 'Tool Result Limit (%):',
 		toolResultTokenLimitHint:
 			'Algorithm: maxContextTokens × {percentage}% = {actualLimit} tokens',

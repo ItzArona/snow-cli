@@ -365,6 +365,15 @@ export const zh: TranslationKeys = {
 		maxRetries: '最大重试次数:',
 		retryDelayMs: '重试间隔(毫秒):',
 		terminalShell: '终端 Shell 偏好:',
+		terminalProfileMode: '终端 Profile 策略:',
+		terminalProfilePath: '自定义终端 Profile 路径:',
+		terminalProfileModeManaged:
+			'managed (默认: 隔离用户 profile，使用 Snow 可配置 UTF-8 profile/.bashrc)',
+		terminalProfileModeCustom:
+			'custom (隔离用户 profile，加载指定路径的自定义 profile/.bashrc)',
+		terminalProfileModeNone:
+			'none (不加载任何 profile，仅注入 UTF-8/Python 防乱码环境变量)',
+		terminalProfileModeUser: 'user (允许加载系统用户默认 profile / ~/.bashrc)',
 		toolResultTokenLimit: '工具返回结果限制(%):',
 		toolResultTokenLimitHint:
 			'算法: maxContextTokens × {percentage}% = {actualLimit} tokens',

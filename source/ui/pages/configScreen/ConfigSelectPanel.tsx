@@ -50,6 +50,8 @@ export default function ConfigSelectPanel({state}: Props) {
 		applyCustomHeadersSchemeSelectValue,
 		terminalShell,
 		setTerminalShell,
+		terminalProfileMode,
+		setTerminalProfileMode,
 	} = state;
 
 	const getFieldLabel = () => {
@@ -89,7 +91,14 @@ export default function ConfigSelectPanel({state}: Props) {
 			case 'chatReasoningEffort':
 				return t.configScreen.chatReasoningEffort.replace(':', '');
 			case 'terminalShell':
-				return t.configScreen?.terminalShell?.replace(':', '') || 'Terminal Shell';
+				return (
+					t.configScreen?.terminalShell?.replace(':', '') || 'Terminal Shell'
+				);
+			case 'terminalProfileMode':
+				return (
+					t.configScreen?.terminalProfileMode?.replace(':', '') ||
+					'Terminal Profile Mode'
+				);
 			case 'systemPromptId':
 				return t.configScreen.systemPrompt;
 			case 'customHeadersSchemeId':
@@ -143,7 +152,10 @@ export default function ConfigSelectPanel({state}: Props) {
 						items={[
 							{label: 'auto (Default / Detected)', value: 'auto'},
 							{label: 'pwsh (PowerShell 7+)', value: 'pwsh'},
-							{label: 'powershell (Windows PowerShell 5.1)', value: 'powershell'},
+							{
+								label: 'powershell (Windows PowerShell 5.1)',
+								value: 'powershell',
+							},
 							{label: 'cmd (Command Prompt)', value: 'cmd'},
 							{label: 'git-bash (Git Bash / MSYS)', value: 'git-bash'},
 						]}
@@ -156,6 +168,49 @@ export default function ConfigSelectPanel({state}: Props) {
 						isFocused={true}
 						onSelect={item => {
 							setTerminalShell(item.value);
+							setIsEditing(false);
+						}}
+					/>
+				)}
+				{currentField === 'terminalProfileMode' && (
+					<ScrollableSelectInput
+						items={[
+							{
+								label:
+									t.configScreen?.terminalProfileModeManaged ||
+									'managed (Snow isolated UTF-8 profile/.bashrc - default)',
+								value: 'managed',
+							},
+							{
+								label:
+									t.configScreen?.terminalProfileModeCustom ||
+									'custom (Isolated custom profile/.bashrc file path)',
+								value: 'custom',
+							},
+							{
+								label:
+									t.configScreen?.terminalProfileModeNone ||
+									'none (No profile file, UTF-8 env hygiene only)',
+								value: 'none',
+							},
+							{
+								label:
+									t.configScreen?.terminalProfileModeUser ||
+									'user (Allow system user profile / ~/.bashrc)',
+								value: 'user',
+							},
+						]}
+						initialIndex={Math.max(
+							0,
+							['managed', 'custom', 'none', 'user'].indexOf(
+								terminalProfileMode,
+							),
+						)}
+						isFocused={true}
+						onSelect={item => {
+							setTerminalProfileMode(
+								item.value as 'managed' | 'custom' | 'none' | 'user',
+							);
 							setIsEditing(false);
 						}}
 					/>

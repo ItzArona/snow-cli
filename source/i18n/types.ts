@@ -350,6 +350,12 @@ export type TranslationKeys = {
 		maxRetries: string;
 		retryDelayMs: string;
 		terminalShell: string;
+		terminalProfileMode: string;
+		terminalProfilePath: string;
+		terminalProfileModeManaged: string;
+		terminalProfileModeCustom: string;
+		terminalProfileModeNone: string;
+		terminalProfileModeUser: string;
 		toolResultTokenLimit: string;
 		toolResultTokenLimitHint: string;
 		toolResultTokenLimitDesc: string;

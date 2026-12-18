@@ -47,6 +47,16 @@ export interface UnifiedSettings {
 	speedometerEnabled?: boolean;
 	toolCorrectionEnabled?: boolean;
 	terminalShell?: 'auto' | 'pwsh' | 'powershell' | 'cmd' | 'git-bash' | string;
+	/**
+	 * 终端 Profile 加载策略：
+	 * - 'managed' (默认): 隔离用户默认 profile，加载 Snow 托管的可配置 profile/.bashrc（含中文/特殊字符/Python UTF-8 防乱码配置）
+	 * - 'custom': 隔离用户默认 profile，加载 terminalProfilePath 指定的自定义脚本
+	 * - 'none': 不加载任何 profile，仅注入 UTF-8/Python 防乱码环境变量
+	 * - 'user': 允许加载用户系统默认 profile（$PROFILE / ~/.bashrc 等）
+	 */
+	terminalProfileMode?: 'managed' | 'custom' | 'none' | 'user';
+	/** 自定义终端 profile/.bashrc 路径（当 terminalProfileMode === 'custom' 时生效） */
+	terminalProfilePath?: string;
 	telemetry?: {
 		enabled?: boolean;
 		serviceName?: string;
@@ -338,6 +348,56 @@ export function getTerminalShellPreference(workingDirectory?: string): string {
 		process.env['SHELL'] ||
 		'auto'
 	);
+}
+
+export type TerminalProfileMode = 'managed' | 'custom' | 'none' | 'user';
+
+export const VALID_TERMINAL_PROFILE_MODES: readonly TerminalProfileMode[] = [
+	'managed',
+	'custom',
+	'none',
+	'user',
+] as const;
+
+/**
+ * Get terminal profile loading mode.
+ * Defaults to 'managed' so Snow CLI uses its own configurable profile/.bashrc
+ * instead of the user's potentially themed/customized shell profile.
+ * Precedence: settings.json -> SNOW_TERMINAL_PROFILE_MODE -> 'managed'
+ */
+export function getTerminalProfileMode(
+	workingDirectory?: string,
+): TerminalProfileMode {
+	const merged = readMergedSettings(workingDirectory);
+	const raw = (
+		merged.terminalProfileMode ||
+		process.env['SNOW_TERMINAL_PROFILE_MODE'] ||
+		'managed'
+	)
+		.trim()
+		.toLowerCase();
+	if (
+		raw === 'managed' ||
+		raw === 'custom' ||
+		raw === 'none' ||
+		raw === 'user'
+	) {
+		return raw;
+	}
+	return 'managed';
+}
+
+/**
+ * Get optional custom terminal profile/.bashrc file path.
+ * Precedence: settings.json -> SNOW_TERMINAL_PROFILE_PATH -> ''
+ */
+export function getTerminalProfilePath(workingDirectory?: string): string {
+	const merged = readMergedSettings(workingDirectory);
+	return (
+		merged.terminalProfilePath ||
+		process.env['SNOW_TERMINAL_PROFILE_PATH'] ||
+		''
+	).trim();
 }
 const DEFAULT_LOG_BUFFER_SIZE = 1000;
 const DEFAULT_LOG_MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB

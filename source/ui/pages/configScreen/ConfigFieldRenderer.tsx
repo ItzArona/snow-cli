@@ -87,6 +87,9 @@ export default function ConfigFieldRenderer({field, state}: Props) {
 		maxRetries,
 		retryDelayMs,
 		terminalShell,
+		terminalProfileMode,
+		terminalProfilePath,
+		setTerminalProfilePath,
 		// Helpers
 		getSystemPromptNameById,
 		getCustomHeadersSchemeNameById,
@@ -1048,6 +1051,55 @@ export default function ConfigFieldRenderer({field, state}: Props) {
 						<Box marginLeft={3}>
 							<Text color={theme.colors.menuSecondary}>
 								{terminalShell || 'auto'}
+							</Text>
+						</Box>
+					)}
+				</Box>
+			);
+
+		case 'terminalProfileMode':
+			return (
+				<Box key={field} flexDirection="column">
+					<Text color={activeColor}>
+						{activeIndicator}
+						{t.configScreen?.terminalProfileMode || 'Terminal Profile Mode:'}
+					</Text>
+					{!isCurrentlyEditing && (
+						<Box marginLeft={3}>
+							<Text color={theme.colors.menuSecondary}>
+								{terminalProfileMode || 'managed'}
+							</Text>
+						</Box>
+					)}
+				</Box>
+			);
+
+		case 'terminalProfilePath':
+			return (
+				<Box key={field} flexDirection="column">
+					<Text color={activeColor}>
+						{activeIndicator}
+						{t.configScreen?.terminalProfilePath || 'Custom Terminal Profile:'}
+					</Text>
+					{isCurrentlyEditing && (
+						<Box marginLeft={3}>
+							<TextInput
+								value={terminalProfilePath}
+								onChange={value =>
+									setTerminalProfilePath(stripFocusArtifacts(value))
+								}
+								placeholder={
+									process.platform === 'win32'
+										? '~/.snow/terminal/profile.ps1'
+										: '~/.snow/terminal/.bashrc'
+								}
+							/>
+						</Box>
+					)}
+					{!isCurrentlyEditing && (
+						<Box marginLeft={3}>
+							<Text color={theme.colors.menuSecondary}>
+								{terminalProfilePath || t.configScreen.notSet}
 							</Text>
 						</Box>
 					)}

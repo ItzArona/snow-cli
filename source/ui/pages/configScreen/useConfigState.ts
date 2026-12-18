@@ -32,7 +32,10 @@ import {getDecisionModelsConfig} from '../../../utils/config/decisionModelsConfi
 import {useI18n} from '../../../i18n/index.js';
 import {useTheme} from '../../contexts/ThemeContext.js';
 import {
+	getTerminalProfileMode,
+	getTerminalProfilePath,
 	getTerminalShellPreference,
+	type TerminalProfileMode,
 	writeMergedSettings,
 } from '../../../utils/config/unifiedSettings.js';
 import {
@@ -149,6 +152,9 @@ export function useConfigState(options?: UseConfigStateOptions) {
 	const [maxRetries, setMaxRetries] = useState(5);
 	const [retryDelayMs, setRetryDelayMs] = useState(3000);
 	const [terminalShell, setTerminalShell] = useState<string>('auto');
+	const [terminalProfileMode, setTerminalProfileMode] =
+		useState<TerminalProfileMode>('managed');
+	const [terminalProfilePath, setTerminalProfilePath] = useState<string>('');
 
 	// UI state
 	// 当从 ProfileEditPanel 进入（提供 targetProfileName）时，profile 字段被隐藏，
@@ -298,6 +304,10 @@ export function useConfigState(options?: UseConfigStateOptions) {
 			...(tokenTimeoutExpanded
 				? ([
 						'terminalShell',
+						'terminalProfileMode',
+						...(terminalProfileMode === 'custom'
+							? (['terminalProfilePath'] as ConfigField[])
+							: []),
 						'maxContextTokens',
 						'maxTokens',
 						'streamIdleTimeoutSec',
@@ -501,6 +511,8 @@ export function useConfigState(options?: UseConfigStateOptions) {
 		setMaxRetries(config.maxRetries ?? 5);
 		setRetryDelayMs(config.retryDelayMs ?? 3000);
 		setTerminalShell(getTerminalShellPreference());
+		setTerminalProfileMode(getTerminalProfileMode());
+		setTerminalProfilePath(getTerminalProfilePath());
 
 		const systemPromptConfig = getSystemPromptConfig();
 		setSystemPrompts(
@@ -1005,7 +1017,11 @@ export function useConfigState(options?: UseConfigStateOptions) {
 				await updateSnowConfig(config);
 			}
 
-			writeMergedSettings({terminalShell: terminalShell as any});
+			writeMergedSettings({
+				terminalShell: terminalShell as any,
+				terminalProfileMode,
+				terminalProfilePath: terminalProfilePath.trim(),
+			});
 
 			try {
 				const fullConfig = {
@@ -1186,6 +1202,10 @@ export function useConfigState(options?: UseConfigStateOptions) {
 		setRetryDelayMs,
 		terminalShell,
 		setTerminalShell,
+		terminalProfileMode,
+		setTerminalProfileMode,
+		terminalProfilePath,
+		setTerminalProfilePath,
 		// UI state
 		currentField,
 		setCurrentField,

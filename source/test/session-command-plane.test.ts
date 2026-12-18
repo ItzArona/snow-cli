@@ -1072,6 +1072,50 @@ test('runSessionCommand config status/set supports terminalShell configuration',
 		mode: 'agent',
 	});
 	t.true(restoreResult.ok);
+
+	// 5. Status includes terminalProfileMode and managedTerminalProfilesDir
+	const profileStatus = await runSessionCommand({
+		command: 'config',
+		args: 'status',
+		mode: 'cli',
+	});
+	t.true(profileStatus.ok);
+	const profileData = profileStatus.data as {
+		terminalProfileMode?: string;
+		managedTerminalProfilesDir?: string;
+	};
+	t.is(profileData.terminalProfileMode, 'managed');
+	t.truthy(profileData.managedTerminalProfilesDir);
+
+	// 6. Set valid terminalProfileMode and terminalProfilePath
+	const setModeRes = await runSessionCommand({
+		command: 'config',
+		args: 'set terminalProfileMode=custom terminalProfilePath=~/.snow/terminal/custom.ps1',
+		mode: 'agent',
+	});
+	t.true(setModeRes.ok, setModeRes.message);
+	t.is((setModeRes.data as any).changed?.terminalProfileMode, 'custom');
+	t.is(
+		(setModeRes.data as any).changed?.terminalProfilePath,
+		'~/.snow/terminal/custom.ps1',
+	);
+
+	// 7. Reject invalid terminalProfileMode
+	const invalidModeRes = await runSessionCommand({
+		command: 'config',
+		args: 'set terminalProfileMode=bogus_mode',
+		mode: 'agent',
+	});
+	t.false(invalidModeRes.ok);
+	t.is(invalidModeRes.code, 'INVALID_ARGS');
+
+	// 8. Restore default managed profile mode
+	const restoreModeRes = await runSessionCommand({
+		command: 'config',
+		args: 'set terminalProfileMode=managed terminalProfilePath=',
+		mode: 'agent',
+	});
+	t.true(restoreModeRes.ok, restoreModeRes.message);
 });
 
 test('runSessionCommand home is HEADLESS_UNSUPPORTED', async t => {

@@ -284,9 +284,13 @@ export function useConfigInput(
 				currentField === 'baseUrl' ||
 				currentField === 'apiKey' ||
 				currentField === 'visionBaseUrl' ||
-				currentField === 'visionApiKey'
+				currentField === 'visionApiKey' ||
+				currentField === 'terminalProfilePath'
 			) {
-				if (key.return) {
+				if (
+					key.return ||
+					(currentField === 'terminalProfilePath' && key.escape)
+				) {
 					setIsEditing(false);
 				}
 				return;

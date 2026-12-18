@@ -51,7 +51,9 @@ export type ConfigField =
 	| 'streamingDisplay'
 	| 'maxRetries'
 	| 'retryDelayMs'
-	| 'terminalShell';
+	| 'terminalShell'
+	| 'terminalProfileMode'
+	| 'terminalProfilePath';
 
 export const GROUP_FIELDS: ConfigField[] = [
 	'apiConnectionGroup',
@@ -159,6 +161,7 @@ export const SELECT_FIELDS: ConfigField[] = [
 	'anthropicSpeed',
 	'chatReasoningEffort',
 	'terminalShell',
+	'terminalProfileMode',
 ];
 
 export const isSelectField = (field: ConfigField) =>

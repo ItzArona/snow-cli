@@ -55,7 +55,15 @@ import {
 	readSettings,
 	writeMergedSettings,
 	getTerminalShellPreference,
+	getTerminalProfileMode,
+	getTerminalProfilePath,
+	VALID_TERMINAL_PROFILE_MODES,
+	type TerminalProfileMode,
 } from '../config/unifiedSettings.js';
+import {
+	ensureAllManagedTerminalProfiles,
+	getManagedTerminalProfilesDir,
+} from '../config/terminalProfile.js';
 import {
 	loadPermissionsConfig,
 	addToolToPermissions,
@@ -102,10 +110,10 @@ function applyCustomThemeColors(
 	try {
 		parsed = JSON.parse(trimmed);
 	} catch (error) {
-		log.debug(
-			'Failed to parse customColors JSON in session command handler',
-			{trimmed, error},
-		);
+		log.debug('Failed to parse customColors JSON in session command handler', {
+			trimmed,
+			error,
+		});
 		return failResult(
 			meta.id,
 			'INVALID_ARGS',
@@ -1011,10 +1019,11 @@ export async function handleSession(
 					forkedSession.id,
 				);
 			} catch (error) {
-				log.debug(
-					'Failed to copy todo list for forked session',
-					{sourceSessionId: currentSession.id, forkedSessionId: forkedSession.id, error},
-				);
+				log.debug('Failed to copy todo list for forked session', {
+					sourceSessionId: currentSession.id,
+					forkedSessionId: forkedSession.id,
+					error,
+				});
 				// non-fatal
 			}
 
@@ -1451,6 +1460,9 @@ export function handleConfigSnapshot(
 			fileListDisplayMode: getFileListDisplayMode(),
 			language: getCurrentLanguage(),
 			terminalShell: getTerminalShellPreference(),
+			terminalProfileMode: getTerminalProfileMode(),
+			terminalProfilePath: getTerminalProfilePath(),
+			managedTerminalProfilesDir: getManagedTerminalProfilesDir(),
 			showThinking: snow.showThinking !== false,
 			privacy: (() => {
 				const settings = readSettings('project');
@@ -1482,6 +1494,12 @@ export function handleConfigStatus(
 ): SessionCommandResult {
 	const snow = getSnowConfig();
 	const shell = getTerminalShellPreference();
+	const terminalProfileMode = getTerminalProfileMode();
+	const terminalProfilePath = getTerminalProfilePath();
+	const managedTerminalProfiles =
+		terminalProfileMode === 'managed'
+			? ensureAllManagedTerminalProfiles()
+			: undefined;
 	const data = {
 		profile: getActiveProfileName(),
 		advancedModel: snow.advancedModel ?? null,
@@ -1490,13 +1508,19 @@ export function handleConfigStatus(
 		maxContextTokens: snow.maxContextTokens ?? null,
 		maxTokens: snow.maxTokens ?? null,
 		terminalShell: shell,
+		terminalProfileMode,
+		terminalProfilePath: terminalProfilePath || null,
+		managedTerminalProfilesDir: getManagedTerminalProfilesDir(),
+		...(managedTerminalProfiles ? {managedTerminalProfiles} : {}),
 	};
 	return okResult(
 		meta.id,
 		data,
 		`Context=${data.maxContextTokens ?? '?'} maxTokens=${
 			data.maxTokens ?? '?'
-		} model=${data.advancedModel ?? '?'} shell=${shell}`,
+		} model=${
+			data.advancedModel ?? '?'
+		} shell=${shell} profileMode=${terminalProfileMode}`,
 		meta.risk,
 	);
 }
@@ -1508,7 +1532,7 @@ function parsePositiveInt(raw: string): number | null {
 }
 
 const CONFIG_SET_KEYS =
-	'maxContextTokens, maxTokens, advancedModel, basicModel, requestMethod, terminalShell';
+	'maxContextTokens, maxTokens, advancedModel, basicModel, requestMethod, terminalShell, terminalProfileMode, terminalProfilePath';
 
 /**
  * Set active snowcfg via updateSnowConfig (writes config.json + active profile).
@@ -1545,7 +1569,11 @@ export async function handleConfigSet(
 		basicModel?: string;
 		requestMethod?: 'chat' | 'responses' | 'gemini' | 'anthropic';
 	} = {};
-	const settingsPatch: {terminalShell?: string} = {};
+	const settingsPatch: {
+		terminalShell?: string;
+		terminalProfileMode?: TerminalProfileMode;
+		terminalProfilePath?: string;
+	} = {};
 	for (const token of body) {
 		const eq = token.indexOf('=');
 		if (eq <= 0) {
@@ -1649,23 +1677,54 @@ export async function handleConfigSet(
 				meta.risk,
 			);
 		}
-		if (
-			key === 'terminalshell' ||
-			key === 'shell' ||
-			key === 'terminal'
-		) {
+		if (key === 'terminalshell' || key === 'shell' || key === 'terminal') {
 			const validShells = ['auto', 'pwsh', 'powershell', 'cmd', 'git-bash'];
 			const normVal = value.trim().toLowerCase();
 			if (!validShells.includes(normVal)) {
 				return failResult(
 					meta.id,
 					'INVALID_ARGS',
-					`terminalShell must be one of [${validShells.join(', ')}], got "${value}"`,
+					`terminalShell must be one of [${validShells.join(
+						', ',
+					)}], got "${value}"`,
 					meta.risk,
 				);
 			}
 			writeMergedSettings({terminalShell: normVal as any});
 			settingsPatch.terminalShell = normVal;
+			continue;
+		}
+		if (
+			key === 'terminalprofilemode' ||
+			key === 'profilemode' ||
+			key === 'shellprofilemode'
+		) {
+			const normVal = value.trim().toLowerCase() as TerminalProfileMode;
+			if (!VALID_TERMINAL_PROFILE_MODES.includes(normVal)) {
+				return failResult(
+					meta.id,
+					'INVALID_ARGS',
+					`terminalProfileMode must be one of [${VALID_TERMINAL_PROFILE_MODES.join(
+						', ',
+					)}], got "${value}"`,
+					meta.risk,
+				);
+			}
+			writeMergedSettings({terminalProfileMode: normVal});
+			if (normVal === 'managed') {
+				ensureAllManagedTerminalProfiles();
+			}
+			settingsPatch.terminalProfileMode = normVal;
+			continue;
+		}
+		if (
+			key === 'terminalprofilepath' ||
+			key === 'profilepath' ||
+			key === 'shellprofilepath'
+		) {
+			const cleanedPath = value.trim();
+			writeMergedSettings({terminalProfilePath: cleanedPath});
+			settingsPatch.terminalProfilePath = cleanedPath;
 			continue;
 		}
 		return failResult(
@@ -1676,7 +1735,10 @@ export async function handleConfigSet(
 		);
 	}
 
-	if (Object.keys(patch).length === 0 && Object.keys(settingsPatch).length === 0) {
+	if (
+		Object.keys(patch).length === 0 &&
+		Object.keys(settingsPatch).length === 0
+	) {
 		return failResult(
 			meta.id,
 			'INVALID_ARGS',
